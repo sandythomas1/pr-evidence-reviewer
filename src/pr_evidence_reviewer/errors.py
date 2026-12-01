@@ -95,3 +95,37 @@ class UnknownProviderError(ReviewerError):
 
     code = "unknown_provider"
     http_status = 422
+
+
+class KeyStoreUnsafeError(ReviewerError):
+    """The API key file could be read or changed by someone else, or isn't a plain file, so it's
+    refused. The message says how to fix it and never quotes the file's contents."""
+
+    code = "key_store_unsafe"
+    http_status = 409
+
+
+class KeyStoreCorruptError(ReviewerError):
+    """The API key file isn't one this runner can read (damaged, or from a newer version)."""
+
+    code = "key_store_corrupt"
+    http_status = 409
+
+
+class KeyStoreUnwritableError(ReviewerError):
+    code = "key_store_unwritable"
+    http_status = 500
+
+
+class InvalidApiKeyError(ReviewerError):
+    """The key sent doesn't look like an API key. The message states the rule, never the value."""
+
+    code = "invalid_api_key"
+    http_status = 422
+
+
+class CrossSiteRequestError(ReviewerError):
+    """A settings write that didn't come from the runner's own page on this computer."""
+
+    code = "cross_site_refused"
+    http_status = 403

@@ -10,21 +10,26 @@ from pydantic import BaseModel
 
 from pr_evidence_reviewer import __version__
 from pr_evidence_reviewer.api import claims, snapshots, verdicts
+from pr_evidence_reviewer.api import keys as keys_api
 from pr_evidence_reviewer.api import providers as providers_api
 from pr_evidence_reviewer.api.errors import install_error_handlers
 from pr_evidence_reviewer.api.review_context import ReviewerApi
 from pr_evidence_reviewer.api.web import install_security_headers, mount_web_ui
 from pr_evidence_reviewer.checkout.cache import ArchiveSource, CheckoutCache
 from pr_evidence_reviewer.config import Settings
+from pr_evidence_reviewer.errors import ReviewerError
 from pr_evidence_reviewer.evidence.store import PacketStore
 from pr_evidence_reviewer.github.archive import GitHubArchiveSource
 from pr_evidence_reviewer.github.client import GitHubClient
 from pr_evidence_reviewer.github.token import GhCliTokenProvider
+from pr_evidence_reviewer.keys.store import KeyStore
 from pr_evidence_reviewer.llm.base import LLMProvider
 from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
 from pr_evidence_reviewer.llm.codex import CodexProvider
 from pr_evidence_reviewer.llm.gemini import GeminiCliProvider
 from pr_evidence_reviewer.llm.ollama import OllamaProvider
+
+logger = logging.getLogger(__name__)
 
 
 class HealthResponse(BaseModel):
@@ -66,6 +71,15 @@ def _default_providers(settings: Settings) -> list[LLMProvider]:
     ]
 
 
+def _load_keys(keys: KeyStore) -> None:
+    """Register every stored key with the log redactor at startup. A refused or damaged key file
+    doesn't stop the runner: the keys routes report it with the fix-it message."""
+    try:
+        keys.load()
+    except ReviewerError as error:
+        logger.warning("API keys not loaded", extra={"error": error.code})
+
+
 def create_app(
     settings: Settings | None = None,
     snapshot_source: snapshots.SnapshotSource | None = None,
@@ -88,20 +102,25 @@ def create_app(
             also_retain=packets.remove_expired_if_due,
         )
         app.state.packets = packets
+        _load_keys(app.state.keys)
         yield
 
     # ReviewerApi puts a review id on every request and on every log line written while handling it.
     app = ReviewerApi(title="PR Evidence Reviewer", version=__version__, lifespan=lifespan)
     app.state.settings = settings
+    # Built before the providers, so the hosted-provider adapters (#22) can read keys from it.
+    app.state.keys = KeyStore(settings.data_dir)
     app.state.snapshot_source = snapshot_source or GitHubClient(GhCliTokenProvider())
     app.state.providers = providers if providers is not None else _default_providers(settings)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     install_security_headers(app)
+    keys_api.install_no_store(app)
     install_error_handlers(app)
     app.include_router(_health_router())
     app.include_router(snapshots.router)
     app.include_router(claims.router)
     app.include_router(verdicts.router)
     app.include_router(providers_api.router)
+    app.include_router(keys_api.router)
     mount_web_ui(app, settings.web_dist)
     return app

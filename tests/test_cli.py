@@ -59,6 +59,18 @@ def test_uvicorn_uses_our_logging_instead_of_its_own(
     assert kwargs["port"] == 9001
 
 
+def test_uvicorn_never_takes_the_peer_from_forwarded_headers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
+
+    cli._run_uvicorn(Settings(web_dist=tmp_path, data_dir=tmp_path / "data"))
+
+    [kwargs] = calls
+    assert kwargs["proxy_headers"] is False
+
+
 def test_serve_defaults_to_loopback(capsys: pytest.CaptureFixture[str]) -> None:
     server = RecordingServer()
 

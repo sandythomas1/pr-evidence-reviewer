@@ -84,6 +84,50 @@ refused rather than trusted, and so is every review when Ollama can't say; a mod
 another provider can take it. Any program on this computer that takes Ollama's port before Ollama does would
 receive the code, so run Ollama before starting a review.
 
+## API keys
+
+The hosted providers use an API key you set once. Keys are kept in `ai_keys.json` in the data folder (see
+[What's kept on your computer](#whats-kept-on-your-computer)), readable only by your account: mode 0600 in a
+0700 folder on macOS and Linux, and on Windows a file only your account can open. Only a key's last four
+characters are ever shown back.
+
+The settings page (coming in #31) will be the normal way to set keys. Until then, use the API. These
+commands read the key from a hidden prompt, so it never appears on the command line, in your shell
+history, or in the process list. It goes in the request body, never the URL.
+
+```sh
+# Which providers have a key
+curl http://127.0.0.1:8765/api/keys
+# Set or replace a key (anthropic, openai or gemini). Paste the key at the prompt; it isn't shown.
+read -rs KEY && printf '{"key":"%s"}' "$KEY" | curl -X PUT http://127.0.0.1:8765/api/keys/openai \
+  -H 'X-Requested-With: prev' -H 'Content-Type: application/json' --data-binary @- ; unset KEY
+# Remove a key
+curl -X DELETE http://127.0.0.1:8765/api/keys/openai -H 'X-Requested-With: prev'
+```
+
+In PowerShell:
+
+```powershell
+$secure = Read-Host 'API key' -AsSecureString
+Invoke-RestMethod -Method Put -Uri http://127.0.0.1:8765/api/keys/openai `
+  -Headers @{ 'X-Requested-With' = 'prev' } -ContentType 'application/json' `
+  -Body (@{ key = [Net.NetworkCredential]::new('', $secure).Password } | ConvertTo-Json)
+Remove-Variable secure
+```
+
+A key can't contain quotes or backslashes, so it's safe to place inside the JSON as shown.
+
+Changes are only accepted from this computer, with the `X-Requested-With: prev` header, and from the
+reviewer's own page. If the key file is unsafe or damaged, the reviewer won't use it and says how to fix it:
+
+- **Others can read or change it, or it belongs to another account:** on macOS and Linux run
+  `chmod 600` on the file if you trust it; otherwise delete it and set your keys again.
+- **A link or not a regular file, damaged, or unreadable:** delete it and set your keys again.
+- **Others can change its folder:** run `chmod 700` on the folder.
+- **Saved by a newer version:** update the reviewer, or delete the file and set your keys again.
+
+See [ADR 0005](docs/decisions/0005-api-keys-in-an-owner-only-file.md) for why keys live in a file.
+
 ## What a review looks at
 
 A standard review gives the model one evidence packet for the PR's head commit:
@@ -106,6 +150,7 @@ the review uses only the diff and CI checks, says so, and marks the evidence inc
 |---|---|---|
 | Saved repository copies | `checkouts` in the cache folder | Removed after 7 days unused, or sooner, least recently used first, once they pass 2 GiB. Removal only happens while `prev` is running. |
 | Evidence packets | `packets` in the data folder | Removed after 7 days. Removal only happens while `prev` is running. |
+| API keys | `ai_keys.json` in the data folder | Until you remove them. |
 
 | | Cache folder | Data folder |
 |---|---|---|
