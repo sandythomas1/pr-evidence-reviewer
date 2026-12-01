@@ -65,3 +65,6 @@ Surfaces: secrets on disk, a new write API (CSRF), file permissions across OSes,
   clean, key-store e2e 4/4. Frames s_09/s_15/s_22/s_24 checked: no username, path or full key. review.md written.
 
 ## Phase 6: Ship (03:10)
+- Demo published to pr-media (85617d9). Commit c24fd1d pushed on feature/21-key-store. PR https://github.com/sandythomas1/pr-evidence-reviewer/pull/57
+  into dev, stacked on #56. Board #21 → Agent Review.
+- #21 Owner-only API key store: shipped · PR https://github.com/sandythomas1/pr-evidence-reviewer/pull/57
