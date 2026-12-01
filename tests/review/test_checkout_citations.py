@@ -170,6 +170,20 @@ def test_deep_a_line_the_evidence_showed_keeps_todays_quote_rule(reader: Checkou
     assert checks.drop_reasons() == {"quote_required": 1}
 
 
+def test_deep_a_file_left_out_of_the_working_copy_cant_be_cited_beyond_the_evidence(
+    reader: CheckoutReader,
+) -> None:
+    """The agent never had the file, so a quote of its unshown lines can only come from the PR
+    text. Lines the evidence showed are still citable: the model saw them in the packet."""
+    checks = CheckoutCitationChecker(
+        reader, HEAD_SHA, None, index=index(), not_in_working_copy={"src/upload.py"}
+    )
+
+    assert checks.check_code(code(start=29, end=30, quote="line 30 of the upload")) is None
+    assert checks.check_code(code(start=2, end=3, quote="")) is not None
+    assert checks.drop_reasons() == {"not_in_working_copy": 1}
+
+
 def test_a_diff_citation_must_be_shown_in_the_diff_and_exist_at_head(
     reader: CheckoutReader,
 ) -> None:

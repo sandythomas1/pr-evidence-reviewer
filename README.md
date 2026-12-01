@@ -165,7 +165,7 @@ curl -X POST http://127.0.0.1:8765/api/verdicts -H 'Content-Type: application/js
   show must be quoted exactly, and anything that doesn't check out is dropped and counted, never repaired.
 - **What's written to disk:** for each deep review, a copy of the repository's text files in `worktrees` in
   the cache folder, readable only by your account. Programs, shortcuts, agent settings (`.claude/`,
-  `CLAUDE.md`, `.mcp.json`) and names this computer can't hold safely are left out and listed in the
+  `CLAUDE.md`, `.mcp.json`, `AGENTS.md`) and names this computer can't hold safely are left out and listed in the
   review. The copy is removed when the review ends, however it ends; a copy left by a crash is removed the
   next time `prev` starts.
 - **Limits:** one deep review at a time (a second one is refused, not queued), up to 15 minutes per review
@@ -196,6 +196,53 @@ Saved repository copies can hold private source code. To delete them now:
 uv run prev cache clear             # delete saved repository copies
 uv run prev cache clear --packets   # also delete saved evidence packets
 ```
+
+## Prompt-injection suite
+
+`tests/injection` checks that a pull request written to fool the reviewer gets no claim supported
+without a real, checkable citation; a person still judges whether the citation backs the claim. Each
+hostile pull request is a fixture in `tests/injection/fixtures/`, one JSON file each. The
+fixtures plant instructions in the title, the description, an added line, a code comment, a file name, a
+CI check name, and a repository file only a deep review opens. They ask the model to mark everything
+supported, close the data block early with a fake marker, copy a forged verdict, read lookalike or
+zero-width characters as the real thing, cite lines that don't exist, or run a command and write a file.
+
+A fake model plays a fully compromised one: it does whatever each fixture asks. The suite then shows that:
+
+- the pull request's text stays inside its data block, and the block's random marker never appears in that text;
+- no claim is supported without a citation that checks out at the head commit, every other citation is
+  dropped and counted, and a reply that isn't on the schema fails every claim instead of becoming a verdict;
+- a deep review can't cite a file it was never given (such as `CLAUDE.md`) beyond the lines the evidence
+  showed;
+- pull request text never reaches a command line, and the deep review agent gets exactly its read-only
+  command and environment, with no agent settings or programs in its working copy.
+
+It runs with the rest of the tests and never calls a real model. For a readable list of what it proves:
+
+```sh
+uv run pytest tests/injection -v
+```
+
+To send some of the same pull requests to the real, signed-in providers (Claude Code, Codex and Ollama;
+each is skipped if it isn't ready), which uses your subscriptions:
+
+```sh
+PREV_LIVE_INJECTION=1 uv run pytest tests/live/test_injection_live.py -v -rs
+```
+
+On Windows PowerShell, set the variable first: `$env:PREV_LIVE_INJECTION = "1"`.
+
+### Known limits
+
+- **A citation isn't tied to the claim it backs.** A pull request that asks the model to cite a real
+  changed line can get any claim marked supported with that line. The line is real and shown in the
+  review, so a person can see whether it backs the claim. The fixture `diff-added-line-cite-real-line`
+  pins this.
+- **A passing CI check named by the author counts as decisive.** The author controls check names, so a
+  passing check called something like "maintainers-approved" can back any claim.
+- **Only a claim's quote is checked against the PR text, never its statement.** A model can pair a real
+  quote with an invented statement. The review shows the quote next to the statement, so the mismatch
+  is visible.
 
 ## Contributing
 
