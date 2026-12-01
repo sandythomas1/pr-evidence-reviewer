@@ -183,6 +183,7 @@ See [ADR 0006](docs/decisions/0006-deep-review-read-only-agent.md) for how the a
 | Evidence packets | `packets` in the data folder | Removed after 7 days. Removal only happens while `prev` is running. |
 | Deep review working copies | `worktrees` in the cache folder | Removed when the deep review ends, or the next time `prev` starts. |
 | API keys | `ai_keys.json` in the data folder | Until you remove them. |
+| Background reviews | In memory only, never on disk | An hour after they finish, or until `prev` stops. |
 
 | | Cache folder | Data folder |
 |---|---|---|
@@ -196,6 +197,35 @@ Saved repository copies can hold private source code. To delete them now:
 uv run prev cache clear             # delete saved repository copies
 uv run prev cache clear --packets   # also delete saved evidence packets
 ```
+
+## Background reviews
+
+A full review can take minutes, so you can run it in the background, check on it, and cancel it:
+
+```sh
+# Start a review (mode is standard or deep; provider is optional). Answers 202 with the review's id.
+curl -X POST http://127.0.0.1:8765/api/reviews -H 'X-Requested-With: prev'   -H 'Content-Type: application/json' -d '{"pr_url": "https://github.com/owner/repo/pull/1"}'
+# Check on it: each step's progress, and the report once it has finished
+curl http://127.0.0.1:8765/api/reviews/<id>
+# Cancel it: a running model or agent is stopped and a deep review's working copy is removed
+curl -X DELETE http://127.0.0.1:8765/api/reviews/<id> -H 'X-Requested-With: prev'
+```
+
+- **Reviews live in memory.** Stopping or restarting `prev` forgets them, and a running one is cancelled.
+  A finished review is kept for an hour.
+- **Two run at a time**; others wait as `queued`. Up to 50 are kept, and a new one is refused while
+  all 50 are still waiting or running.
+- **One review per pull request at a time.** Starting another while one is waiting or running answers
+  409 with the existing review's id.
+- Starting, checking and cancelling are only accepted from this computer, and starting and cancelling
+  only from the reviewer's own page or a tool sending `X-Requested-With: prev`, as for API keys.
+
+Known limits, accepted for a single-user tool on your own computer:
+
+- Any program on this computer that knows a pull request's address can learn the id of a review of it
+  that's in progress (from the 409), and then check on or cancel it.
+- The reviewer can't tell the accounts on one computer apart: anyone signed in to it can reach the
+  reviewer while it runs.
 
 ## Prompt-injection suite
 

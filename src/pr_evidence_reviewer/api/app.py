@@ -2,15 +2,17 @@
 
 import asyncio
 import logging
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel
 
 from pr_evidence_reviewer import __version__
-from pr_evidence_reviewer.api import claims, snapshots, verdicts
+from pr_evidence_reviewer.api import claims, reviews, snapshots, verdicts
 from pr_evidence_reviewer.api import keys as keys_api
 from pr_evidence_reviewer.api import providers as providers_api
 from pr_evidence_reviewer.api.errors import install_error_handlers
@@ -30,6 +32,7 @@ from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
 from pr_evidence_reviewer.llm.codex import CodexProvider
 from pr_evidence_reviewer.llm.gemini import GeminiCliProvider
 from pr_evidence_reviewer.llm.ollama import OllamaProvider
+from pr_evidence_reviewer.review.job_runner import JobManager
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +85,18 @@ def _load_keys(keys: KeyStore) -> None:
         logger.warning("API keys not loaded", extra={"error": error.code})
 
 
+def _job_manager(settings: Settings) -> JobManager:
+    """Review jobs (#25). Ids are 128 random bits (threat T9); the store is bounded (threat T4)."""
+    return JobManager(
+        clock=lambda: datetime.now(UTC),
+        new_id=lambda: secrets.token_hex(16),
+        max_running=settings.review_jobs_max_running,
+        max_stored=settings.review_jobs_max_stored,
+        ttl=settings.review_jobs_ttl,
+        cancel_wait=settings.review_jobs_cancel_wait_seconds,
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     snapshot_source: snapshots.SnapshotSource | None = None,
@@ -111,7 +126,13 @@ def create_app(
             sweep_stale_trees, settings.worktrees_dir, older_than=STARTUP_STALE_SECONDS
         )
         _load_keys(app.state.keys)
-        yield
+        # Its asyncio primitives belong to the running loop too. On exit every job is cancelled
+        # and awaited, so no CLI tree or working copy outlives the runner (threat T5).
+        app.state.review_jobs = _job_manager(settings)
+        try:
+            yield
+        finally:
+            await app.state.review_jobs.shutdown()
 
     # ReviewerApi puts a review id on every request and on every log line written while handling it.
     app = ReviewerApi(title="PR Evidence Reviewer", version=__version__, lifespan=lifespan)
@@ -122,12 +143,13 @@ def create_app(
     app.state.providers = providers if providers is not None else _default_providers(settings)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     install_security_headers(app)
-    keys_api.install_no_store(app)
+    keys_api.install_no_store(app, (keys_api.KEYS_PATH, reviews.REVIEWS_PATH))
     install_error_handlers(app)
     app.include_router(_health_router())
     app.include_router(snapshots.router)
     app.include_router(claims.router)
     app.include_router(verdicts.router)
+    app.include_router(reviews.router)
     app.include_router(providers_api.router)
     app.include_router(keys_api.router)
     mount_web_ui(app, settings.web_dist)

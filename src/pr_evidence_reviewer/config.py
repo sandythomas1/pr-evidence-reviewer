@@ -22,6 +22,11 @@ DEFAULT_DEEP_REVIEW_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 # Each deep review writes a working copy and runs an agent for minutes, so they're bounded (threat T7).
 DEFAULT_DEEP_REVIEW_MAX_CONCURRENT = 1
 DEFAULT_DEEP_REVIEW_MAX_TREE_BYTES = 256 * 1024 * 1024
+# Background review jobs (#25): how many run at once, how many are kept, and for how long.
+DEFAULT_REVIEW_JOBS_MAX_RUNNING = 2
+DEFAULT_REVIEW_JOBS_MAX_STORED = 50
+DEFAULT_REVIEW_JOBS_TTL = timedelta(hours=1)
+DEFAULT_REVIEW_JOBS_CANCEL_WAIT_SECONDS = 15.0
 
 
 def _default_web_dist() -> Path:
@@ -57,6 +62,10 @@ class Settings:
     deep_review_max_output_bytes: int = DEFAULT_DEEP_REVIEW_MAX_OUTPUT_BYTES
     deep_review_max_concurrent: int = DEFAULT_DEEP_REVIEW_MAX_CONCURRENT
     deep_review_max_tree_bytes: int = DEFAULT_DEEP_REVIEW_MAX_TREE_BYTES
+    review_jobs_max_running: int = DEFAULT_REVIEW_JOBS_MAX_RUNNING
+    review_jobs_max_stored: int = DEFAULT_REVIEW_JOBS_MAX_STORED
+    review_jobs_ttl: timedelta = DEFAULT_REVIEW_JOBS_TTL
+    review_jobs_cancel_wait_seconds: float = DEFAULT_REVIEW_JOBS_CANCEL_WAIT_SECONDS
 
     @property
     def packets_dir(self) -> Path:

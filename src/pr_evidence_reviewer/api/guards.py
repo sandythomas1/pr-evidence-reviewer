@@ -10,10 +10,12 @@
 
 The peer is `request.client.host` as the server saw it. `prev serve` runs uvicorn with
 `proxy_headers=False`, so `X-Forwarded-For` can't rewrite it. A missing or non-IP peer is refused.
-Every refusal is `CrossSiteRequestError(CROSS_SITE)` → 403, and the request is never quoted.
+Every refusal is a `CrossSiteRequestError` → 403 with the guarded area's fixed message (`CROSS_SITE`
+for keys, `REVIEWS_CROSS_SITE` for review jobs), and the request is never quoted.
 """
 
 import ipaddress
+from collections.abc import Callable
 from functools import cache
 
 from fastapi import Request
@@ -25,24 +27,47 @@ CROSS_SITE = (
     "Keys can only be changed from the reviewer's own page on this computer. Open the reviewer at "
     "its address and try again."
 )
+REVIEWS_CROSS_SITE = (
+    "Reviews can only be started, checked or cancelled from the reviewer's own page on this "
+    "computer. Open the reviewer at its address and try again."
+)
 WRITE_HEADER = "X-Requested-With"
 WRITE_HEADER_VALUE = "prev"
 
 
-def require_local_peer(request: Request) -> None:
-    """Refuse a request whose peer isn't a loopback address."""
-    if not _peer_is_loopback(request):
-        raise CrossSiteRequestError(CROSS_SITE)
+Guard = Callable[[Request], None]
 
 
-def require_local_write(request: Request) -> None:
-    """Refuse a settings write unless it came from the runner's own page, or a tool, on this computer."""
-    require_local_peer(request)
-    if request.headers.get(WRITE_HEADER) != WRITE_HEADER_VALUE:
-        raise CrossSiteRequestError(CROSS_SITE)
-    origin = request.headers.get("origin")
-    if origin is not None and origin.lower() not in _own_origins(request):
-        raise CrossSiteRequestError(CROSS_SITE)
+def local_peer_guard(message: str) -> Guard:
+    """A guard that refuses, with `message`, a request whose peer isn't a loopback address."""
+
+    def require_peer(request: Request) -> None:
+        if not _peer_is_loopback(request):
+            raise CrossSiteRequestError(message)
+
+    return require_peer
+
+
+def local_write_guard(message: str) -> Guard:
+    """A guard that refuses, with `message`, a write unless it came from the runner's own page, or
+    a tool, on this computer."""
+    require_peer = local_peer_guard(message)
+
+    def require_write(request: Request) -> None:
+        require_peer(request)
+        if request.headers.get(WRITE_HEADER) != WRITE_HEADER_VALUE:
+            raise CrossSiteRequestError(message)
+        origin = request.headers.get("origin")
+        if origin is not None and origin.lower() not in _own_origins(request):
+            raise CrossSiteRequestError(message)
+
+    return require_write
+
+
+require_local_peer = local_peer_guard(CROSS_SITE)
+require_local_write = local_write_guard(CROSS_SITE)
+require_reviews_peer = local_peer_guard(REVIEWS_CROSS_SITE)
+require_reviews_write = local_write_guard(REVIEWS_CROSS_SITE)
 
 
 def expected_origins(settings: Settings) -> frozenset[str]:

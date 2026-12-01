@@ -7,7 +7,7 @@ The request body is never logged or echoed: a 422 names fields only, and the key
 the log redactor (inside `KeyStore.set`) as soon as it's validated.
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -40,17 +40,22 @@ class SetKeyRequest(BaseModel):
     key: SecretStr = Field(description="The API key, as copied from the provider's console.")
 
 
-def install_no_store(app: FastAPI) -> None:
-    """Keep every /api/keys response, errors included, out of browser and proxy caches."""
+def install_no_store(app: FastAPI, prefixes: Sequence[str] = (KEYS_PATH,)) -> None:
+    """Keep every response under `prefixes`, errors included, out of browser and proxy caches."""
+    paths = tuple(prefixes)
 
     @app.middleware("http")
     async def no_store(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         response = await call_next(request)
-        if request.url.path == KEYS_PATH or request.url.path.startswith(f"{KEYS_PATH}/"):
+        if any(_is_under(request.url.path, prefix) for prefix in paths):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+
+def _is_under(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(f"{prefix}/")
 
 
 def _store(request: Request) -> KeyStore:

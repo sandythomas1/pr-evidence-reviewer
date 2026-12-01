@@ -93,9 +93,16 @@ class StandardReview:
         self._store = store
         self._budgets = budgets
 
-    async def run(self, snapshot: PullRequestSnapshot, claims: list[Claim]) -> VerdictSet:
+    async def run(
+        self,
+        snapshot: PullRequestSnapshot,
+        claims: list[Claim],
+        *,
+        on_evidence_ready: Callable[[], None] | None = None,
+    ) -> VerdictSet:
         """One model call for all claims that fit. A provider error marks every claim analysis
-        failed; it is never a verdict."""
+        failed; it is never a verdict. `on_evidence_ready` is called once, after the packet is
+        built (with or without the repository) and before the model is asked."""
         if not claims:
             return VerdictSet(head_sha=snapshot.head.sha, verdicts=[], notes=[NO_CLAIMS_NOTE])
         sent = self._assessor.claims_to_send(claims)
@@ -114,14 +121,14 @@ class StandardReview:
                         extra={"reason": type(error).__name__},
                     )
                 else:
-                    return await self._review(claims, sent, packet, reader)
+                    return await self._review(claims, sent, packet, reader, on_evidence_ready)
         except CHECKOUT_ERRORS as error:
             logger.warning("Reviewing without the repository", extra={"reason": error.code})
             problem = error.message
         packet = await asyncio.to_thread(
             build_packet, snapshot, None, sent, self._budgets, checkout_problem=problem
         )
-        return await self._review(claims, sent, packet, None)
+        return await self._review(claims, sent, packet, None, on_evidence_ready)
 
     async def _review(
         self,
@@ -129,9 +136,12 @@ class StandardReview:
         sent: list[Claim],
         packet: EvidencePacket,
         reader: CheckoutReader | None,
+        on_evidence_ready: Callable[[], None] | None,
     ) -> VerdictSet:
         saved = await asyncio.to_thread(self._store.save, packet)
         text, shown = render_packet(packet)
+        if on_evidence_ready is not None:
+            on_evidence_ready()
         try:
             result = await self._assessor.ask(sent, text)
         except PROVIDER_ERRORS as error:

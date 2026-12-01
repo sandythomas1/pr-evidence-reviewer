@@ -9,8 +9,7 @@ from pr_evidence_reviewer.api.snapshots import SnapshotRequest, SnapshotSourceDe
 from pr_evidence_reviewer.domain.claims import ClaimSet
 from pr_evidence_reviewer.domain.pull_request import PullRequestSnapshot, parse_pull_request_url
 from pr_evidence_reviewer.llm.base import LLMProvider
-from pr_evidence_reviewer.llm.selection import resolve_provider
-from pr_evidence_reviewer.review.claim_extraction import ClaimExtractor
+from pr_evidence_reviewer.review import pipeline
 
 
 class ClaimsRequest(SnapshotRequest):
@@ -36,7 +35,7 @@ async def extract_claims(
     ref = parse_pull_request_url(body.pr_url)
     # Resolve the provider before calling GitHub, so a bad choice fails fast.
     providers: list[LLMProvider] = request.app.state.providers
-    extractor = ClaimExtractor(await resolve_provider(providers, body.provider))
+    resolved = await pipeline.resolve_review_providers(providers, body.provider, "standard")
     snapshot = await source.fetch_snapshot(ref)
-    claims = await extractor.extract(snapshot.title, snapshot.body)
+    claims = await pipeline.extract_claims(resolved.extractor, snapshot)
     return ClaimsResponse(snapshot=snapshot, claims=claims)
