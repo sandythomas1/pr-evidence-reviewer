@@ -145,3 +145,46 @@ class CrossSiteRequestError(ReviewerError):
 
     code = "cross_site_refused"
     http_status = 403
+
+
+class ReviewNotFoundError(ReviewerError):
+    """A review job id that is unknown, malformed or expired. All three read the same (threat T9)."""
+
+    code = "review_not_found"
+    http_status = 404
+
+    def __init__(self, message: str = "That review wasn't found. It may have expired.") -> None:
+        super().__init__(message)
+
+
+class ReviewJobsFullError(ReviewerError):
+    """Every stored review is still queued or running, so a new one can't be added (threat T4)."""
+
+    code = "review_jobs_full"
+    http_status = 429
+
+    def __init__(
+        self,
+        message: str = (
+            "Too many reviews are waiting. Wait for one to finish, or cancel one, then try again."
+        ),
+    ) -> None:
+        super().__init__(message)
+
+
+class ReviewInProgressError(ReviewerError):
+    """A review of the same pull request is already queued or running. Carries that review's id."""
+
+    code = "review_in_progress"
+    http_status = 409
+
+    def __init__(
+        self,
+        job_id: str,
+        message: str = (
+            "This pull request is already being reviewed. Open that review, or cancel it and "
+            "start again."
+        ),
+    ) -> None:
+        super().__init__(message)
+        self.job_id = job_id

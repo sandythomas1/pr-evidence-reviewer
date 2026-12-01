@@ -166,8 +166,16 @@ class DeepReview:
         self._budgets = budgets
         self._max_claims_chars = max_claims_chars
 
-    async def run(self, snapshot: PullRequestSnapshot, claims: list[Claim]) -> VerdictSet:
-        """One agent run for all claims that fit. Every outcome is a VerdictSet labelled deep."""
+    async def run(
+        self,
+        snapshot: PullRequestSnapshot,
+        claims: list[Claim],
+        *,
+        on_evidence_ready: Callable[[], None] | None = None,
+    ) -> VerdictSet:
+        """One agent run for all claims that fit. Every outcome is a VerdictSet labelled deep.
+        `on_evidence_ready` is called once, after the packet is built and before the agent runs;
+        never when the review can't run without the repository."""
         if not claims:
             return VerdictSet(head_sha=snapshot.head.sha, verdicts=[], notes=[NO_CLAIMS_NOTE])
         started = time.monotonic()
@@ -176,7 +184,7 @@ class DeepReview:
             self._settings.worktrees_dir,
             older_than=stale_after(self._settings.deep_review_timeout_seconds),
         )
-        verdicts = stamp_mode(await self._run(snapshot, claims), "deep")
+        verdicts = stamp_mode(await self._run(snapshot, claims, on_evidence_ready), "deep")
         logger.info(
             "Deep review finished",
             extra={
@@ -187,7 +195,12 @@ class DeepReview:
         )
         return verdicts
 
-    async def _run(self, snapshot: PullRequestSnapshot, claims: list[Claim]) -> VerdictSet:
+    async def _run(
+        self,
+        snapshot: PullRequestSnapshot,
+        claims: list[Claim],
+        on_evidence_ready: Callable[[], None] | None,
+    ) -> VerdictSet:
         sent = claims_within(claims, self._max_claims_chars)
         try:
             async with self._checkouts.lease(checkout_target(snapshot)) as checkout:
@@ -199,17 +212,24 @@ class DeepReview:
                 except READ_ERRORS as error:
                     reason, problem = type(error).__name__, read_problem(error)
                 else:
-                    return await self._review(claims, sent, packet, reader)
+                    return await self._review(claims, sent, packet, reader, on_evidence_ready)
         except CHECKOUT_ERRORS as error:
             reason, problem = error.code, NEEDS_FILES.format(problem=error.message)
         logger.warning("Deep review couldn't run", extra={"reason": reason})
         return self._failed(claims, snapshot.head.sha, problem)
 
     async def _review(
-        self, claims: list[Claim], sent: list[Claim], packet: EvidencePacket, reader: CheckoutReader
+        self,
+        claims: list[Claim],
+        sent: list[Claim],
+        packet: EvidencePacket,
+        reader: CheckoutReader,
+        on_evidence_ready: Callable[[], None] | None,
     ) -> VerdictSet:
         saved = await asyncio.to_thread(self._store.save, packet)
         text, shown = render_packet(packet)
+        if on_evidence_ready is not None:
+            on_evidence_ready()
         explored = await self._explore(claims, sent, text, reader, packet.snapshot.head_sha)
         if isinstance(explored, VerdictSet):
             return explored
