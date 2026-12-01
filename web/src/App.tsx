@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react";
-import { ApiError, fetchClaims, fetchProviders, fetchSnapshot, fetchVerdicts } from "./api";
+import {
+  ApiError,
+  fetchClaims,
+  fetchProviders,
+  fetchSnapshot,
+  fetchVerdicts,
+  newReviewId as makeReviewId,
+} from "./api";
 import { ClaimsView, type ClaimsState } from "./components/ClaimsView";
 import { PrLinkForm } from "./components/PrLinkForm";
 import { defaultProvider, ProviderSelect, type ProvidersState } from "./components/ProviderSelect";
@@ -26,14 +33,20 @@ type State =
     };
 
 interface Props {
-  loadSnapshot?: (prUrl: string) => Promise<PullRequestSnapshot>;
-  loadClaims?: (prUrl: string, providerId: string | null) => Promise<ClaimsResponse>;
+  loadSnapshot?: (prUrl: string, reviewId: string) => Promise<PullRequestSnapshot>;
+  loadClaims?: (
+    prUrl: string,
+    providerId: string | null,
+    reviewId: string,
+  ) => Promise<ClaimsResponse>;
   loadVerdicts?: (
     prUrl: string,
     claims: Claim[],
     providerId: string | null,
+    reviewId: string,
   ) => Promise<VerdictsResponse>;
   loadProviders?: () => Promise<ProviderStatus[]>;
+  newReviewId?: () => string;
 }
 
 const errorMessage = (error: unknown) =>
@@ -81,6 +94,7 @@ export function App({
   loadClaims = fetchClaims,
   loadVerdicts = fetchVerdicts,
   loadProviders = fetchProviders,
+  newReviewId = makeReviewId,
 }: Props) {
   const [state, setState] = useState<State>({ kind: "idle" });
   const [providers, setProviders] = useState<ProvidersState>({ kind: "loading" });
@@ -106,10 +120,12 @@ export function App({
   async function load(prUrl: string) {
     // One review uses one provider: the choice when it started, for the claims and the verdicts.
     const chosenProvider = providerId;
+    // One review id ties the runner's log lines for the snapshot, claims, and verdicts together.
+    const reviewId = newReviewId();
     setState({ kind: "loading" });
     let snapshot: PullRequestSnapshot;
     try {
-      snapshot = await loadSnapshot(prUrl);
+      snapshot = await loadSnapshot(prUrl, reviewId);
     } catch (error) {
       setState({ kind: "error", message: errorMessage(error) });
       return;
@@ -119,7 +135,7 @@ export function App({
     setState({ kind: "loaded", snapshot, claims: { kind: "loading" }, verdicts: idle });
     let found: ClaimsResponse;
     try {
-      found = await loadClaims(prUrl, chosenProvider);
+      found = await loadClaims(prUrl, chosenProvider, reviewId);
     } catch (error) {
       setState({
         kind: "loaded",
@@ -137,7 +153,7 @@ export function App({
     }
     setState({ kind: "loaded", snapshot: found.snapshot, claims, verdicts: { kind: "loading" } });
     try {
-      const checked = await loadVerdicts(prUrl, found.claims.claims, chosenProvider);
+      const checked = await loadVerdicts(prUrl, found.claims.claims, chosenProvider, reviewId);
       // Every citation refers to the commit the verdicts were checked at, so show that snapshot.
       setState({
         kind: "loaded",

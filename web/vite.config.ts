@@ -1,5 +1,5 @@
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 const RUNNER_URL = process.env.PREV_RUNNER_URL ?? "http://127.0.0.1:8765";
 
@@ -14,5 +14,7 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
+    // e2e/ holds Playwright specs; they run under `npx playwright test`, not vitest.
+    exclude: [...configDefaults.exclude, "e2e/**"],
   },
 });

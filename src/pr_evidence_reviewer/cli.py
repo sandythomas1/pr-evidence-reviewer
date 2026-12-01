@@ -14,6 +14,7 @@ from pr_evidence_reviewer.config import DEFAULT_HOST, DEFAULT_PORT, Settings
 from pr_evidence_reviewer.errors import CheckoutUnavailableError
 from pr_evidence_reviewer.github.archive import GitHubArchiveSource
 from pr_evidence_reviewer.github.token import GhCliTokenProvider
+from pr_evidence_reviewer.observability.logging import configure_logging
 
 NON_LOOPBACK_WARNING = (
     "Warning: binding to {host} makes the reviewer reachable from other machines. "
@@ -24,7 +25,8 @@ Server = Callable[[Settings], None]
 
 
 def _run_uvicorn(settings: Settings) -> None:
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port)
+    # log_config=None: uvicorn keeps its loggers unconfigured, so they reach our JSON handler.
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_config=None)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -61,6 +63,8 @@ def main(
     server: Server = _run_uvicorn,
     base_settings: Settings | None = None,
 ) -> int:
+    # First, so every command and any early failure is logged through the redacting handler.
+    configure_logging()
     args = _build_parser().parse_args(argv)
     base = base_settings or Settings()
     if args.command == "cache":

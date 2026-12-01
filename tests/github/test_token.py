@@ -5,6 +5,7 @@ import pytest
 
 from pr_evidence_reviewer.errors import GitHubAuthError
 from pr_evidence_reviewer.github.token import GhCliTokenProvider
+from pr_evidence_reviewer.observability.redaction import redact
 from tests.fakes import TOKEN
 
 
@@ -54,3 +55,41 @@ def test_gh_failures_become_auth_errors(error: Exception) -> None:
 
     with pytest.raises(GitHubAuthError):
         provider()
+
+
+def test_the_token_read_from_gh_is_registered_for_redaction() -> None:
+    registered: list[str] = []
+    provider = GhCliTokenProvider(
+        which=lambda _: "gh",
+        run=lambda *a, **k: completed(stdout=TOKEN + "\n"),
+        register=registered.append,
+    )
+
+    provider()
+
+    assert registered == [TOKEN]
+
+
+def test_by_default_the_token_is_masked_in_every_later_log_line() -> None:
+    opaque = "opaque-gh-token-without-a-known-prefix-7f3a"
+    provider = GhCliTokenProvider(
+        which=lambda _: "gh", run=lambda *a, **k: completed(stdout=opaque + "\n")
+    )
+
+    provider()
+
+    assert opaque not in redact(f"request failed with {opaque}")
+
+
+def test_a_token_too_short_to_mask_is_refused() -> None:
+    registered: list[str] = []
+    provider = GhCliTokenProvider(
+        which=lambda _: "gh",
+        run=lambda *a, **k: completed(stdout="short\n"),
+        register=registered.append,
+    )
+
+    with pytest.raises(GitHubAuthError, match="gh auth login"):
+        provider()
+
+    assert registered == []

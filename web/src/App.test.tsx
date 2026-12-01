@@ -19,6 +19,54 @@ function deferred<T>() {
 }
 
 describe("App", () => {
+  it("uses one review id for every request of a review and a new one for the next", async () => {
+    const user = userEvent.setup();
+    const ids = ["review-first-0001", "review-second-0002"];
+    const newReviewId = vi.fn(() => ids.shift() ?? "review-extra-0003");
+    const loadSnapshot = vi.fn(() => Promise.resolve(makeSnapshot()));
+    const loadClaims = vi.fn(() =>
+      Promise.resolve({ snapshot: makeSnapshot(), claims: makeClaimSet() }),
+    );
+    const loadVerdicts = vi.fn(() =>
+      Promise.resolve({ snapshot: makeSnapshot(), verdicts: makeVerdictSet() }),
+    );
+    render(
+      <App
+        loadProviders={providers}
+        loadSnapshot={loadSnapshot}
+        loadClaims={loadClaims}
+        loadVerdicts={loadVerdicts}
+        newReviewId={newReviewId}
+      />,
+    );
+    await screen.findByLabelText("Model provider");
+
+    const input = screen.getByLabelText("Pull request link");
+    await user.type(input, `${LINK}{Enter}`);
+    await waitFor(() => {
+      expect(loadVerdicts).toHaveBeenCalledTimes(1);
+    });
+    await screen.findByRole("button", { name: "Load pull request" });
+    await user.type(input, "{Enter}");
+    await waitFor(() => {
+      expect(loadVerdicts).toHaveBeenCalledTimes(2);
+    });
+
+    const { claims } = makeClaimSet();
+    expect(loadSnapshot.mock.calls).toEqual([
+      [LINK, "review-first-0001"],
+      [LINK, "review-second-0002"],
+    ]);
+    expect(loadClaims.mock.calls).toEqual([
+      [LINK, "claude_code", "review-first-0001"],
+      [LINK, "claude_code", "review-second-0002"],
+    ]);
+    expect(loadVerdicts.mock.calls).toEqual([
+      [LINK, claims, "claude_code", "review-first-0001"],
+      [LINK, claims, "claude_code", "review-second-0002"],
+    ]);
+  });
+
   it("loads a pull request using only the keyboard", async () => {
     const user = userEvent.setup();
     const loadSnapshot = vi.fn(() => Promise.resolve(makeSnapshot()));
@@ -31,7 +79,7 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { name: "Add retry to the upload client" }),
     ).toBeInTheDocument();
-    expect(loadSnapshot).toHaveBeenCalledWith(LINK);
+    expect(loadSnapshot).toHaveBeenCalledWith(LINK, expect.any(String));
     expect(screen.getByRole("status")).toHaveTextContent(
       "Loaded octo-org/widgets #42. Finding its claims…",
     );
@@ -112,7 +160,7 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { name: "Add retry to the upload client" }),
     ).toBeInTheDocument();
-    expect(loadClaims).toHaveBeenCalledWith(LINK, "claude_code");
+    expect(loadClaims).toHaveBeenCalledWith(LINK, "claude_code", expect.any(String));
 
     claims.resolve({ snapshot: makeSnapshot({ title: "Retry uploads" }), claims: makeClaimSet() });
 
@@ -198,8 +246,13 @@ describe("App", () => {
 
     expect(await screen.findByText("Checked by Gemini CLI, using gemini-2.5-pro.")).toBeVisible();
     expect(screen.getByText("Found by Gemini CLI, using gemini-2.5-pro.")).toBeVisible();
-    expect(loadClaims).toHaveBeenCalledWith(LINK, "gemini");
-    expect(loadVerdicts).toHaveBeenCalledWith(LINK, found.claims.claims, "gemini");
+    expect(loadClaims).toHaveBeenCalledWith(LINK, "gemini", expect.any(String));
+    expect(loadVerdicts).toHaveBeenCalledWith(
+      LINK,
+      found.claims.claims,
+      "gemini",
+      expect.any(String),
+    );
   });
 
   it("checks with the provider the review started with, even if the choice changes", async () => {
@@ -223,7 +276,12 @@ describe("App", () => {
     found.resolve({ snapshot: makeSnapshot(), claims: makeClaimSet() });
 
     await waitFor(() => {
-      expect(loadVerdicts).toHaveBeenCalledWith(LINK, makeClaimSet().claims, "claude_code");
+      expect(loadVerdicts).toHaveBeenCalledWith(
+        LINK,
+        makeClaimSet().claims,
+        "claude_code",
+        expect.any(String),
+      );
     });
   });
 
@@ -258,7 +316,7 @@ describe("App", () => {
     await user.type(screen.getByLabelText("Pull request link"), `${LINK}{Enter}`);
 
     await screen.findByRole("heading", { name: "Add retry to the upload client" });
-    expect(loadClaims).toHaveBeenCalledWith(LINK, null);
+    expect(loadClaims).toHaveBeenCalledWith(LINK, null, expect.any(String));
   });
 
   it("checks the claims after they load and announces the verdicts", async () => {
@@ -281,7 +339,12 @@ describe("App", () => {
       "Found 2 claims. Checking them against the diff, the repository's code and tests, and the CI " +
         "checks. This can take a few minutes…",
     );
-    expect(loadVerdicts).toHaveBeenCalledWith(LINK, found.claims.claims, "claude_code");
+    expect(loadVerdicts).toHaveBeenCalledWith(
+      LINK,
+      found.claims.claims,
+      "claude_code",
+      expect.any(String),
+    );
     expect(screen.getByRole("button", { name: "Loading…" })).toBeDisabled();
 
     checked.resolve({ snapshot: makeSnapshot(), verdicts: makeVerdictSet() });

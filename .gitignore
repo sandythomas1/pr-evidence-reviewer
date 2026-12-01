@@ -37,6 +37,11 @@ node_modules/
 .next/
 web/dist/
 *.tsbuildinfo
+# Playwright output and PR demo media (demo media is published to the pr-media branch, never here)
+test-results/
+playwright-report/
+**/e2e/.auth/
+specs/*/demo/
 npm-debug.log*
 pnpm-debug.log*
 

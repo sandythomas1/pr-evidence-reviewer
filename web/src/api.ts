@@ -55,23 +55,40 @@ async function requestJson<T>(
   return body as T;
 }
 
-function postJson<T>(path: string, payload: unknown, fetchImpl: typeof fetch): Promise<T> {
+type ReviewIdSource = Pick<Crypto, "getRandomValues"> & { randomUUID?: () => string };
+
+/**
+ * A new id for one review. Every request that makes up the review sends it as X-Review-Id, so the
+ * runner's log lines for that review can be found together. randomUUID only exists on secure pages,
+ * so a runner opened over plain http on another address falls back to random hex.
+ */
+export function newReviewId(source: ReviewIdSource = crypto): string {
+  if (source.randomUUID) return source.randomUUID();
+  const bytes = source.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function postJson<T>(
+  path: string,
+  payload: unknown,
+  reviewId: string | null,
+  fetchImpl: typeof fetch,
+): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (reviewId !== null) headers["X-Review-Id"] = reviewId;
   return requestJson<T>(
     path,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    },
+    { method: "POST", headers, body: JSON.stringify(payload) },
     fetchImpl,
   );
 }
 
 export function fetchSnapshot(
   prUrl: string,
+  reviewId: string | null = null,
   fetchImpl: typeof fetch = fetch,
 ): Promise<PullRequestSnapshot> {
-  return postJson<PullRequestSnapshot>("/api/snapshots", { pr_url: prUrl }, fetchImpl);
+  return postJson<PullRequestSnapshot>("/api/snapshots", { pr_url: prUrl }, reviewId, fetchImpl);
 }
 
 /** The model providers this machine offers, in the runner's order, each saying whether it's ready. */
@@ -86,10 +103,11 @@ export function fetchProviders(fetchImpl: typeof fetch = fetch): Promise<Provide
 export function fetchClaims(
   prUrl: string,
   providerId: string | null = null,
+  reviewId: string | null = null,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ClaimsResponse> {
   const payload = providerId === null ? { pr_url: prUrl } : { pr_url: prUrl, provider: providerId };
-  return postJson<ClaimsResponse>("/api/claims", payload, fetchImpl);
+  return postJson<ClaimsResponse>("/api/claims", payload, reviewId, fetchImpl);
 }
 
 /**
@@ -100,11 +118,12 @@ export function fetchVerdicts(
   prUrl: string,
   claims: Claim[],
   providerId: string | null = null,
+  reviewId: string | null = null,
   fetchImpl: typeof fetch = fetch,
 ): Promise<VerdictsResponse> {
   const payload =
     providerId === null
       ? { pr_url: prUrl, claims }
       : { pr_url: prUrl, claims, provider: providerId };
-  return postJson<VerdictsResponse>("/api/verdicts", payload, fetchImpl);
+  return postJson<VerdictsResponse>("/api/verdicts", payload, reviewId, fetchImpl);
 }
