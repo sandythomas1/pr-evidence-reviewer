@@ -64,11 +64,11 @@ CHANGED_WHILE_READING = (
 UNSAFE_NAME = "A file in the repository has a name the reviewer can't read safely."
 
 # Errors from fetching or reading the checkout. Each carries a fixed, user-safe message.
-_CHECKOUT_ERRORS = (CheckoutUnavailableError, RepositoryTooLargeError, GitHubAuthError)
+CHECKOUT_ERRORS = (CheckoutUnavailableError, RepositoryTooLargeError, GitHubAuthError)
 # Errors from reading a published checkout mid-review: the review falls back to the diff.
-_READ_ERRORS = (CheckoutReadError, UnsafePathError)
+READ_ERRORS = (CheckoutReadError, UnsafePathError)
 # Errors from the model call. Each carries a fixed, user-safe message; the raw output stays out.
-_PROVIDER_ERRORS = (
+PROVIDER_ERRORS = (
     ProviderTimeoutError,
     ProviderInvalidOutputError,
     ProviderFailedError,
@@ -107,15 +107,15 @@ class StandardReview:
                     packet = await asyncio.to_thread(
                         build_packet, snapshot, reader, sent, self._budgets
                     )
-                except _READ_ERRORS as error:
-                    problem = _read_problem(error)
+                except READ_ERRORS as error:
+                    problem = read_problem(error)
                     logger.warning(
                         "Reviewing without the repository",
                         extra={"reason": type(error).__name__},
                     )
                 else:
                     return await self._review(claims, sent, packet, reader)
-        except _CHECKOUT_ERRORS as error:
+        except CHECKOUT_ERRORS as error:
             logger.warning("Reviewing without the repository", extra={"reason": error.code})
             problem = error.message
         packet = await asyncio.to_thread(
@@ -134,7 +134,7 @@ class StandardReview:
         text, shown = render_packet(packet)
         try:
             result = await self._assessor.ask(sent, text)
-        except _PROVIDER_ERRORS as error:
+        except PROVIDER_ERRORS as error:
             # Only the code: the error's cause can hold the model's reply or the CLI's output.
             logger.warning(
                 "Couldn't assess the claims",
@@ -148,7 +148,7 @@ class StandardReview:
         )
         try:
             verdicts = await asyncio.to_thread(verdict_set, claims, sent, result, packet, checker)
-        except _READ_ERRORS as error:
+        except READ_ERRORS as error:
             # The cached copy changed under the lease (another process cleared it). Check the
             # citations against the diff and CI only, and say the evidence is incomplete.
             logger.warning(
@@ -163,7 +163,7 @@ class StandardReview:
         return verdicts.model_copy(update={"notes": [*verdicts.notes, NOT_SAVED_NOTE]})
 
 
-def _read_problem(error: CheckoutReadError | UnsafePathError) -> str:
+def read_problem(error: CheckoutReadError | UnsafePathError) -> str:
     """The user-safe reason for a gap; the error's own text is internal and never shown."""
     return UNSAFE_NAME if isinstance(error, UnsafePathError) else CHANGED_WHILE_READING
 

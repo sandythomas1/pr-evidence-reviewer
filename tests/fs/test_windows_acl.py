@@ -276,3 +276,12 @@ def test_a_write_is_refused_when_the_new_file_inherits_its_acl(
     monkeypatch.undo()
     assert sorted(path.name for path in tmp_path.iterdir()) == ["keys.json"]
     assert read_owner_only(target, 100) == b"old"
+
+
+def test_a_new_working_copy_file_carries_the_one_ace_descriptor(tmp_path: Path) -> None:
+    path = tmp_path / "src.py"
+
+    owner_only.create_new_owner_only(path, b"print('x')\n")
+
+    assert sddl_of(path) == expected_sddl()
+    assert path.read_bytes() == b"print('x')\n"

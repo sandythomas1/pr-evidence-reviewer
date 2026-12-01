@@ -13,6 +13,7 @@ from pr_evidence_reviewer.fs.owner_only import (
     FileTooLargeError,
     PermissionsNotKeptError,
     UnsafeFileError,
+    create_new_owner_only,
     ensure_owner_only_dir,
     read_owner_only,
     remove_stale_temp,
@@ -395,3 +396,103 @@ def test_a_wider_folder_is_refused_only_once_a_file_is_in_it(
         read_owner_only(target, CAP)
 
     assert caught.value.reason == "dir_wider"
+
+
+# --- create_new_owner_only (deep review's working copy) -------------------------------------------
+
+
+def test_a_new_owner_only_file_round_trips(tmp_path: Path) -> None:
+    target = tmp_path / "src.py"
+
+    create_new_owner_only(target, b"line one\r\nline two\n")
+
+    assert read_owner_only(target, CAP) == b"line one\r\nline two\n"
+    assert [path.name for path in tmp_path.iterdir()] == ["src.py"]
+
+
+def test_an_empty_new_file_is_created(tmp_path: Path) -> None:
+    create_new_owner_only(tmp_path / "empty", b"")
+
+    assert read_owner_only(tmp_path / "empty", CAP) == b""
+
+
+def test_a_taken_name_raises_file_exists_and_keeps_the_old_bytes(tmp_path: Path) -> None:
+    target = tmp_path / "taken.txt"
+    write_owner_only(target, b"old")
+
+    with pytest.raises(FileExistsError):
+        create_new_owner_only(target, b"new")
+
+    assert read_owner_only(target, CAP) == b"old"
+
+
+def test_a_link_at_the_new_name_is_never_followed(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    linked = tmp_path / "linked"
+    make_dir_link(linked, elsewhere)
+
+    with pytest.raises(FileExistsError):
+        create_new_owner_only(linked, b"x")
+
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_a_file_link_at_the_new_name_is_never_followed(tmp_path: Path) -> None:
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"untouched")
+    make_file_symlink(tmp_path / "link.txt", target)
+
+    with pytest.raises(FileExistsError):
+        create_new_owner_only(tmp_path / "link.txt", b"x")
+
+    assert target.read_bytes() == b"untouched"
+
+
+def test_a_new_file_that_isnt_owner_only_gets_no_bytes_and_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = ("canary-" + secrets.token_hex(8)).encode()
+    written: list[bytes] = []
+    real_write = os.write
+
+    def refuse(fd: int) -> None:
+        raise PermissionsNotKeptError("the new file isn't owner-only")
+
+    def spy(fd: int, data: bytes | memoryview) -> int:
+        written.append(bytes(data))
+        return real_write(fd, data)
+
+    monkeypatch.setattr(owner_only, "_confirm_owner_only", refuse)
+    monkeypatch.setattr(owner_only.os, "write", spy)
+
+    with pytest.raises(PermissionsNotKeptError):
+        create_new_owner_only(tmp_path / "new.txt", payload)
+
+    monkeypatch.undo()
+    assert written == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_failed_write_removes_the_partial_new_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(fd: int, data: bytes | memoryview) -> int:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(owner_only.os, "write", broken)
+
+    with pytest.raises(OSError, match="disk full"):
+        create_new_owner_only(tmp_path / "new.txt", b"data")
+
+    monkeypatch.undo()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_folder_at_the_new_name_is_a_taken_name(tmp_path: Path) -> None:
+    (tmp_path / "taken").mkdir()
+
+    with pytest.raises(FileExistsError):
+        create_new_owner_only(tmp_path / "taken", b"x")
+
+    assert (tmp_path / "taken").is_dir()

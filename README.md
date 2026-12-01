@@ -144,12 +144,44 @@ doesn't use git and never runs the repository's code. The first review of a comm
 large repository; later reviews of the same commit reuse the saved copy. If the repository can't be read,
 the review uses only the diff and CI checks, says so, and marks the evidence incomplete.
 
+## Deep review
+
+A deep review gives Claude Code the same evidence packet and also lets it read the repository itself, so
+it can follow a claim into callers, definitions and tests the packet didn't show. It's requested through
+the API for now; the report labels each verdict "Standard review" or "Deep review".
+
+```sh
+curl -X POST http://127.0.0.1:8765/api/verdicts -H 'Content-Type: application/json'   -d '{"pr_url": "https://github.com/OWNER/REPO/pull/1", "claims": [...], "provider": "claude_code", "mode": "deep"}'
+```
+
+`claims` are the ones `POST /api/claims` returned for that pull request.
+
+- **Claude Code only.** It runs with only its Read, Grep and Glob tools, confined to a private copy of the
+  repository, with nothing that can run code, no MCP servers and no settings from your account or the
+  repository. Update Claude Code if it says its version can't run a read-only deep review.
+- **Codex is refused** (and so is any other provider): Codex can only read files through its shell, which
+  could run the pull request's code. Choose Claude Code, or run a standard review.
+- **Every citation is still checked** against the verified copy of the head commit. Lines the packet didn't
+  show must be quoted exactly, and anything that doesn't check out is dropped and counted, never repaired.
+- **What's written to disk:** for each deep review, a copy of the repository's text files in `worktrees` in
+  the cache folder, readable only by your account. Programs, shortcuts, agent settings (`.claude/`,
+  `CLAUDE.md`, `.mcp.json`) and names this computer can't hold safely are left out and listed in the
+  review. The copy is removed when the review ends, however it ends; a copy left by a crash is removed the
+  next time `prev` starts.
+- **Limits:** one deep review at a time (a second one is refused, not queued), up to 15 minutes per review
+  (the `deep_review_timeout_seconds` setting), 4 MiB of reply (`deep_review_max_output_bytes`) and 256 MiB of
+  copied files. If the agent fails or times out, every claim is marked
+  analysis failed; it's never turned into a verdict.
+
+See [ADR 0006](docs/decisions/0006-deep-review-read-only-agent.md) for how the agent is kept read-only.
+
 ### What's kept on your computer
 
 | What | Where | How long |
 |---|---|---|
 | Saved repository copies | `checkouts` in the cache folder | Removed after 7 days unused, or sooner, least recently used first, once they pass 2 GiB. Removal only happens while `prev` is running. |
 | Evidence packets | `packets` in the data folder | Removed after 7 days. Removal only happens while `prev` is running. |
+| Deep review working copies | `worktrees` in the cache folder | Removed when the deep review ends, or the next time `prev` starts. |
 | API keys | `ai_keys.json` in the data folder | Until you remove them. |
 
 | | Cache folder | Data folder |

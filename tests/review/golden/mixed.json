@@ -18,7 +18,8 @@
       "dropped_citations": 1,
       "notes": [
         "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit, so it isn't listed as evidence."
-      ]
+      ],
+      "mode": "standard"
     },
     {
       "claim_id": "c2",
@@ -36,7 +37,8 @@
       "missing_tests": [],
       "edge_cases": [],
       "dropped_citations": 0,
-      "notes": []
+      "notes": [],
+      "mode": "standard"
     },
     {
       "claim_id": "c3",
@@ -46,7 +48,8 @@
       "missing_tests": [],
       "edge_cases": [],
       "dropped_citations": 0,
-      "notes": []
+      "notes": [],
+      "mode": "standard"
     },
     {
       "claim_id": "c4",
@@ -58,7 +61,8 @@
       "dropped_citations": 0,
       "notes": [
         "The model didn't return an assessment for this claim."
-      ]
+      ],
+      "mode": "standard"
     }
   ],
   "dropped_citations": 1,

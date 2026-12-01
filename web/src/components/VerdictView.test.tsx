@@ -152,3 +152,44 @@ describe("ClaimVerdictView", () => {
     expect(container.querySelector("img")).toBeNull();
   });
 });
+
+describe("review mode label", () => {
+  it.each([
+    ["standard", "Standard review"],
+    ["deep", "Deep review"],
+  ] as const)("labels a %s verdict as text after the status badge", (mode, label) => {
+    const { container } = render(
+      <ClaimVerdictView verdict={firstVerdict({ mode })} repo={REPO} headSha={HEAD_SHA} />,
+    );
+
+    const modeLabel = screen.getByText(label);
+    expect(modeLabel).toHaveClass("mode-label");
+    const status = container.querySelector(".verdict-status");
+    expect(status).toContainElement(modeLabel);
+    const badge = screen.getByText("Supported", { exact: false });
+    expect(badge).toHaveTextContent("✓ Supported");
+    expect(badge).not.toContainElement(modeLabel);
+    expect(
+      badge.compareDocumentPosition(modeLabel) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("shows only one of the two labels", () => {
+    render(
+      <ClaimVerdictView verdict={firstVerdict({ mode: "deep" })} repo={REPO} headSha={HEAD_SHA} />,
+    );
+
+    expect(screen.queryByText("Standard review")).not.toBeInTheDocument();
+  });
+
+  it("shows no label for a mode it doesn't know, and still shows the verdict", () => {
+    const verdict = firstVerdict({ mode: "turbo" as ClaimVerdict["mode"] });
+    const { container } = render(
+      <ClaimVerdictView verdict={verdict} repo={REPO} headSha={HEAD_SHA} />,
+    );
+
+    expect(container.querySelector(".mode-label")).toBeNull();
+    expect(screen.queryByText(/turbo/)).not.toBeInTheDocument();
+    expect(screen.getByText("Supported", { exact: false })).toHaveTextContent("✓ Supported");
+  });
+});

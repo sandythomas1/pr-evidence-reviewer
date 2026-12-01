@@ -198,3 +198,33 @@ def test_reports_the_tree_and_whether_refetching_was_capped(checkout: Checkout) 
 
     assert reader.tree_sha == checkout.manifest.tree_sha
     assert reader.refetch_capped is False
+
+
+def test_verified_bytes_are_the_exact_stored_blob(fresh: Checkout) -> None:
+    reader = CheckoutReader(fresh)
+    entry = reader.file("src/main.py")
+    assert entry is not None
+
+    assert reader.verified_bytes(entry) == FILES["src/main.py"]
+
+
+def test_verified_bytes_refuse_a_tampered_blob(fresh: Checkout) -> None:
+    reader = CheckoutReader(fresh)
+    entry = reader.file("src/main.py")
+    assert entry is not None
+    blob = fresh.blobs_dir / entry.blob_sha
+    os.chmod(blob, 0o600)
+    blob.write_bytes(b"def main():\r\n    return 9\r\n")
+
+    with pytest.raises(CheckoutReadError):
+        reader.verified_bytes(entry)
+
+
+def test_verified_bytes_refuse_a_vanished_blob(fresh: Checkout) -> None:
+    reader = CheckoutReader(fresh)
+    entry = reader.file("README.md")
+    assert entry is not None
+    os.unlink(fresh.blobs_dir / entry.blob_sha)
+
+    with pytest.raises(CheckoutReadError):
+        reader.verified_bytes(entry)

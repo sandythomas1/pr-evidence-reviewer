@@ -7,7 +7,8 @@ produces an error, never a partial result.
 
 import json
 from dataclasses import dataclass
-from typing import Any, Protocol
+from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ValidationError
 
@@ -61,6 +62,27 @@ class LLMProvider(Protocol):
 
     async def complete_structured[T: BaseModel](
         self, request: StructuredRequest[T]
+    ) -> StructuredResult[T]: ...
+
+
+@runtime_checkable
+class AgentExplorer(Protocol):
+    """A provider that can explore a private working copy with read-only tools (deep review).
+
+    `isinstance` only proves the attributes exist, so deep review also checks the provider's id
+    against `selection.DEEP_PROVIDER_IDS` (threat T5).
+    """
+
+    id: str
+    name: str
+
+    async def explore_structured[T: BaseModel](
+        self,
+        request: StructuredRequest[T],
+        workdir: Path,
+        *,
+        timeout: float,
+        max_output_bytes: int,
     ) -> StructuredResult[T]: ...
 
 

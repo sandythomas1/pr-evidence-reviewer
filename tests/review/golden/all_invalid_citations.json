@@ -12,7 +12,8 @@
       "notes": [
         "The model judged this claim supported without a citation that checks out against the evidence, so it's marked as insufficient evidence.",
         "2 citations were left out because they couldn't be confirmed against the code or CI checks at this commit, so they aren't listed as evidence."
-      ]
+      ],
+      "mode": "standard"
     },
     {
       "claim_id": "c2",
@@ -25,7 +26,8 @@
       "notes": [
         "The model judged this claim contradicted without a citation that checks out against the evidence, so it's marked as insufficient evidence.",
         "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit, so it isn't listed as evidence."
-      ]
+      ],
+      "mode": "standard"
     },
     {
       "claim_id": "c3",
@@ -38,7 +40,8 @@
       "notes": [
         "The model judged this claim supported without a citation that checks out against the evidence, so it's marked as insufficient evidence.",
         "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit, so it isn't listed as evidence."
-      ]
+      ],
+      "mode": "standard"
     },
     {
       "claim_id": "c4",
@@ -51,7 +54,8 @@
       "notes": [
         "The model judged this claim contradicted without a citation that checks out against the evidence, so it's marked as insufficient evidence.",
         "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit, so it isn't listed as evidence."
-      ]
+      ],
+      "mode": "standard"
     }
   ],
   "dropped_citations": 5,

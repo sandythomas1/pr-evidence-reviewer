@@ -107,9 +107,13 @@ export interface CheckCitation {
 
 export type Citation = DiffCitation | CodeCitation | CheckCitation;
 
+/** Which review produced a verdict. Mirrors pr_evidence_reviewer.domain.verdicts.ReviewMode. */
+export type ReviewMode = "standard" | "deep";
+
 export interface ClaimVerdict {
   claim_id: string;
   status: ClaimStatus;
+  mode: ReviewMode;
   explanation: string;
   citations: Citation[];
   missing_tests: string[];

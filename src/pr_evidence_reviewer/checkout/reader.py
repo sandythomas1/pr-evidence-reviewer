@@ -105,13 +105,9 @@ class CheckoutReader:
         entry = self.file(path)
         return entry if entry is not None and entry.kind == "text" else None
 
-    def _decode(self, entry: ManifestFile) -> str:
-        text = decode_strict(self._read_blob(entry))
-        if text is None:
-            raise CheckoutReadError("a cached file no longer decodes")
-        return text
-
-    def _read_blob(self, entry: ManifestFile) -> bytes:
+    def verified_bytes(self, entry: ManifestFile) -> bytes:
+        """The exact bytes of `entry`'s blob, checked against its size and git blob sha. Raises
+        `CheckoutReadError` when the blob is missing or changed on disk."""
         try:
             fd = os.open(self._blobs_dir / entry.blob_sha, _OPEN_FLAGS)
             with os.fdopen(fd, "rb") as blob:
@@ -121,6 +117,15 @@ class CheckoutReader:
         if len(data) != entry.size or git_blob_sha(data) != entry.blob_sha:
             raise CheckoutReadError("a cached file changed on disk")
         return data
+
+    def _decode(self, entry: ManifestFile) -> str:
+        text = decode_strict(self._read_blob(entry))
+        if text is None:
+            raise CheckoutReadError("a cached file no longer decodes")
+        return text
+
+    def _read_blob(self, entry: ManifestFile) -> bytes:
+        return self.verified_bytes(entry)
 
     def _remember(self, entry: ManifestFile, text: str) -> None:
         if entry.size > self._cache_bytes:

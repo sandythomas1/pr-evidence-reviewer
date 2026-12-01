@@ -1,11 +1,14 @@
 """Runs a CLI provider as a child process: no shell, a hard timeout, and capped output.
 
 When a run is stopped (timeout, too much output, or cancellation), the whole process tree is killed,
-not just the direct child, because some CLIs relaunch themselves as a child process.
+not just the direct child, because some CLIs relaunch themselves as a child process. A caller can also
+ask for the tree to be killed when the run ends normally (`kill_tree_after_run`), so nothing the CLI
+started keeps running, or keeps a folder open, after it exits (deep review, threat T6).
 """
 
 import asyncio
 import contextlib
+import logging
 import os
 import signal
 import sys
@@ -13,6 +16,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+
+if sys.platform == "win32":
+    from pr_evidence_reviewer.llm.win_job import KillOnCloseJob
+
+logger = logging.getLogger(__name__)
 
 READ_CHUNK_BYTES = 64 * 1024
 MAX_STDERR_BYTES = 64 * 1024
@@ -44,6 +52,7 @@ class ProcessRunner(Protocol):
         timeout: float,
         max_output_bytes: int,
         env: Mapping[str, str] | None = None,
+        kill_tree_after_run: bool = False,
     ) -> ProcessResult: ...
 
 
@@ -59,6 +68,7 @@ class AsyncProcessRunner:
         timeout: float,
         max_output_bytes: int,
         env: Mapping[str, str] | None = None,
+        kill_tree_after_run: bool = False,
     ) -> ProcessResult:
         process = await asyncio.create_subprocess_exec(
             *argv,
@@ -70,24 +80,64 @@ class AsyncProcessRunner:
             # Its own process group on POSIX, so the whole tree can be killed at once.
             start_new_session=sys.platform != "win32",
         )
-        if process.stdin is None or process.stdout is None or process.stderr is None:
-            await _kill(process)
-            raise OSError("The provider process started without its pipes.")
+        tree = _ProcessTree(process.pid) if kill_tree_after_run else None
         try:
-            async with asyncio.timeout(timeout):
-                _, stdout, stderr = await asyncio.gather(
-                    _feed(process.stdin, stdin),
-                    _read(process.stdout, max_output_bytes, truncate=False),
-                    _read(process.stderr, MAX_STDERR_BYTES, truncate=True),
+            return await _communicate(process, stdin, timeout, max_output_bytes)
+        finally:
+            if tree is not None:
+                tree.kill()
+
+
+class _ProcessTree:
+    """Everything a child process starts, so it can all be killed once the run is over.
+
+    POSIX: the child leads its own session, so one `killpg` reaches every process left in it. The
+    group id can't be reused while any member is alive. Windows: a kill-on-close Job Object. If
+    the job can't be made (an old or locked-down system), a stopped run still kills the tree with
+    taskkill, and a warning is logged.
+    """
+
+    def __init__(self, pid: int) -> None:
+        self._pid = pid
+        if sys.platform == "win32":
+            self._job: KillOnCloseJob | None = None
+            try:
+                self._job = KillOnCloseJob(pid)
+            except OSError as error:
+                logger.warning(
+                    "Provider process tree not contained", extra={"error": type(error).__name__}
                 )
-                returncode = await process.wait()
-        except TimeoutError as error:
-            await _kill(process)
-            raise ProcessTimeoutError from error
-        except BaseException:
-            await _kill(process)
-            raise
-        return ProcessResult(returncode=returncode, stdout=stdout, stderr=stderr)
+
+    def kill(self) -> None:
+        if sys.platform == "win32":
+            if self._job is not None:
+                self._job.close()
+        else:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self._pid, signal.SIGKILL)
+
+
+async def _communicate(
+    process: asyncio.subprocess.Process, stdin: bytes, timeout: float, max_output_bytes: int
+) -> ProcessResult:
+    if process.stdin is None or process.stdout is None or process.stderr is None:
+        await _kill(process)
+        raise OSError("The provider process started without its pipes.")
+    try:
+        async with asyncio.timeout(timeout):
+            _, stdout, stderr = await asyncio.gather(
+                _feed(process.stdin, stdin),
+                _read(process.stdout, max_output_bytes, truncate=False),
+                _read(process.stderr, MAX_STDERR_BYTES, truncate=True),
+            )
+            returncode = await process.wait()
+    except TimeoutError as error:
+        await _kill(process)
+        raise ProcessTimeoutError from error
+    except BaseException:
+        await _kill(process)
+        raise
+    return ProcessResult(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
 async def _feed(stream: asyncio.StreamWriter, data: bytes) -> None:

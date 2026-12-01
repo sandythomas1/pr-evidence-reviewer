@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 Verdict = Literal["supported", "contradicted", "insufficient_evidence"]
 ClaimStatus = Literal["supported", "contradicted", "insufficient_evidence", "analysis_failed"]
+# Standard review reads the evidence packet; deep review also lets a read-only agent explore.
+ReviewMode = Literal["standard", "deep"]
 
 MAX_LINE_NUMBER = 10**7
 MAX_QUOTE_CHARS = 500
@@ -136,6 +138,7 @@ class ClaimVerdict(BaseModel, frozen=True):
         description="Citations the model gave that didn't check out against the evidence.",
     )
     notes: list[str] = Field(default_factory=list)
+    mode: ReviewMode = Field(default="standard", description="The review mode that produced it.")
 
 
 class VerdictSet(BaseModel, frozen=True):

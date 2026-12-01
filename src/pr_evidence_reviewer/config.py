@@ -15,6 +15,13 @@ DEFAULT_CHECKOUT_CACHE_MAX_BYTES = 2 * 1024**3
 DEFAULT_RETENTION_TTL = timedelta(days=7)
 # Ollama's own default address. Validated at startup by llm.ollama.ollama_endpoint (ADR 0004).
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+# Deep review lets an agent read around the checkout, so it gets longer than a standard call (300 s)
+# and a bigger reply cap (standard: 2 MiB).
+DEFAULT_DEEP_REVIEW_TIMEOUT_SECONDS = 900.0
+DEFAULT_DEEP_REVIEW_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+# Each deep review writes a working copy and runs an agent for minutes, so they're bounded (threat T7).
+DEFAULT_DEEP_REVIEW_MAX_CONCURRENT = 1
+DEFAULT_DEEP_REVIEW_MAX_TREE_BYTES = 256 * 1024 * 1024
 
 
 def _default_web_dist() -> Path:
@@ -46,11 +53,20 @@ class Settings:
     ollama_url: str = DEFAULT_OLLAMA_URL
     ollama_model: str | None = None
     ollama_allow_remote: bool = False
+    deep_review_timeout_seconds: float = DEFAULT_DEEP_REVIEW_TIMEOUT_SECONDS
+    deep_review_max_output_bytes: int = DEFAULT_DEEP_REVIEW_MAX_OUTPUT_BYTES
+    deep_review_max_concurrent: int = DEFAULT_DEEP_REVIEW_MAX_CONCURRENT
+    deep_review_max_tree_bytes: int = DEFAULT_DEEP_REVIEW_MAX_TREE_BYTES
 
     @property
     def packets_dir(self) -> Path:
         """Stored evidence packets (`prev cache clear --packets` deletes them)."""
         return self.data_dir / "packets"
+
+    @property
+    def worktrees_dir(self) -> Path:
+        """Deep review's private working copies, each removed when its review ends."""
+        return self.cache_dir / "worktrees"
 
     @property
     def is_loopback(self) -> bool:

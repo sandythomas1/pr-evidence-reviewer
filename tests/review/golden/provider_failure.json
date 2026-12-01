@@ -11,7 +11,8 @@
       "dropped_citations": 0,
       "notes": [
         "The model provider failed before it assessed this claim, so it has no verdict."
-      ]
+      ],
+      "mode": "standard"
     },
     {
       "claim_id": "c2",
@@ -23,7 +24,8 @@
       "dropped_citations": 0,
       "notes": [
         "The model provider failed before it assessed this claim, so it has no verdict."
-      ]
+      ],
+      "mode": "standard"
     },
     {
       "claim_id": "c3",
@@ -35,7 +37,8 @@
       "dropped_citations": 0,
       "notes": [
         "The model provider failed before it assessed this claim, so it has no verdict."
-      ]
+      ],
+      "mode": "standard"
     },
     {
       "claim_id": "c4",
@@ -47,7 +50,8 @@
       "dropped_citations": 0,
       "notes": [
         "The model provider failed before it assessed this claim, so it has no verdict."
-      ]
+      ],
+      "mode": "standard"
     }
   ],
   "dropped_citations": 0,
