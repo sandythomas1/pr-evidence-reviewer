@@ -1,0 +1,61 @@
+{
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "verdicts": [
+    {
+      "claim_id": "c1",
+      "status": "analysis_failed",
+      "explanation": "",
+      "citations": [],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 0,
+      "notes": [
+        "The model provider failed before it assessed this claim, so it has no verdict."
+      ]
+    },
+    {
+      "claim_id": "c2",
+      "status": "analysis_failed",
+      "explanation": "",
+      "citations": [],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 0,
+      "notes": [
+        "The model provider failed before it assessed this claim, so it has no verdict."
+      ]
+    },
+    {
+      "claim_id": "c3",
+      "status": "analysis_failed",
+      "explanation": "",
+      "citations": [],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 0,
+      "notes": [
+        "The model provider failed before it assessed this claim, so it has no verdict."
+      ]
+    },
+    {
+      "claim_id": "c4",
+      "status": "analysis_failed",
+      "explanation": "",
+      "citations": [],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 0,
+      "notes": [
+        "The model provider failed before it assessed this claim, so it has no verdict."
+      ]
+    }
+  ],
+  "dropped_citations": 0,
+  "notes": [
+    "Fake model couldn't assess the claims, so every claim is marked as analysis failed. Fake model didn't finish within 300 seconds. Try again. If it keeps failing, choose another model provider."
+  ],
+  "scope_limitations": [],
+  "provider": "fake",
+  "model": null,
+  "packet_hash": null
+}

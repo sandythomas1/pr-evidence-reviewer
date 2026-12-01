@@ -1,5 +1,12 @@
 import { render, screen, within } from "@testing-library/react";
-import { makeClaimSet, makeSnapshot, makeVerdictSet } from "../test/fixtures";
+import {
+  PROVIDER_FAILED_NOTE,
+  PROVIDER_FAILURE_NOTE,
+  makeClaimSet,
+  makeFailedVerdictSet,
+  makeSnapshot,
+  makeVerdictSet,
+} from "../test/fixtures";
 import { ClaimsView } from "./ClaimsView";
 
 describe("ClaimsView", () => {
@@ -156,6 +163,41 @@ describe("ClaimsView", () => {
       );
       expect(screen.getAllByText("Analysis failed")).toHaveLength(2);
       expect(screen.getByText("A failed upload is retried up to three times.")).toBeVisible();
+    });
+
+    it("puts the note first and nothing that reads as a verdict when no claim could be assessed", () => {
+      render(
+        <ClaimsView
+          state={claims}
+          verdicts={{ kind: "loaded", verdicts: makeFailedVerdictSet(), repo }}
+          verdictsProviderName="Claude Code"
+        />,
+      );
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(PROVIDER_FAILURE_NOTE);
+      expect(
+        alert.compareDocumentPosition(claimItem(0)) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      for (const index of [0, 1]) {
+        expect(claimItem(index)).toHaveTextContent("Analysis failed");
+        expect(claimItem(index)).toHaveTextContent(PROVIDER_FAILED_NOTE);
+        expect(within(claimItem(index)).queryByRole("link")).not.toBeInTheDocument();
+      }
+      expect(screen.queryByText(/Supported|Contradicted|Insufficient evidence/)).toBeNull();
+      expect(screen.queryByText(/Each verdict covers/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Checked by/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Evidence" })).not.toBeInTheDocument();
+    });
+
+    it("keeps the usual summary when only some claims failed", () => {
+      const verdicts = makeVerdictSet();
+      verdicts.verdicts = verdicts.verdicts.slice(0, 1);
+      render(<ClaimsView state={claims} verdicts={{ kind: "loaded", verdicts, repo }} />);
+
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.getByText(/Each verdict covers/)).toBeInTheDocument();
+      expect(screen.getByText("Checked by claude-opus-5-5.")).toBeInTheDocument();
     });
 
     it("marks the section busy while the claims are checked", () => {

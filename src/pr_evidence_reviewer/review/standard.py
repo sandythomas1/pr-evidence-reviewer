@@ -1,6 +1,9 @@
 """The standard review: check out the head commit, build and save the evidence packet, ask the
 model, and check every citation against what it was shown.
 
+A provider failure never fails the review either: every claim is marked analysis failed, with a note
+that names the provider and says why, so nothing reads as a verdict.
+
 A checkout that can't be fetched or read never fails the review. The review falls back to the diff
 and CI checks, says so in an evidence gap, and marks the evidence incomplete, so a supported verdict
 carries a warning. A gap is never approval. Disk work (building, saving and citation reads) runs in
@@ -26,6 +29,10 @@ from pr_evidence_reviewer.domain.verdicts import VerdictSet
 from pr_evidence_reviewer.errors import (
     CheckoutUnavailableError,
     GitHubAuthError,
+    ProviderFailedError,
+    ProviderInvalidOutputError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
     RepositoryTooLargeError,
 )
 from pr_evidence_reviewer.evidence.builder import DEFAULT_BUDGETS, Budgets, build_packet
@@ -41,6 +48,7 @@ from pr_evidence_reviewer.review.verdicts import (
     MAX_CLAIMS_CHARS,
     NO_CLAIMS_NOTE,
     ClaimAssessor,
+    provider_failed,
     verdict_set,
 )
 
@@ -59,6 +67,13 @@ UNSAFE_NAME = "A file in the repository has a name the reviewer can't read safel
 _CHECKOUT_ERRORS = (CheckoutUnavailableError, RepositoryTooLargeError, GitHubAuthError)
 # Errors from reading a published checkout mid-review: the review falls back to the diff.
 _READ_ERRORS = (CheckoutReadError, UnsafePathError)
+# Errors from the model call. Each carries a fixed, user-safe message; the raw output stays out.
+_PROVIDER_ERRORS = (
+    ProviderTimeoutError,
+    ProviderInvalidOutputError,
+    ProviderFailedError,
+    ProviderUnavailableError,
+)
 
 
 class StandardReview:
@@ -72,13 +87,15 @@ class StandardReview:
         budgets: Budgets = DEFAULT_BUDGETS,
         max_claims_chars: int = MAX_CLAIMS_CHARS,
     ) -> None:
+        self._provider = provider
         self._assessor = ClaimAssessor(provider, new_boundary, max_claims_chars)
         self._checkouts = checkouts
         self._store = store
         self._budgets = budgets
 
     async def run(self, snapshot: PullRequestSnapshot, claims: list[Claim]) -> VerdictSet:
-        """One model call for all claims that fit. Provider errors propagate; never a verdict."""
+        """One model call for all claims that fit. A provider error marks every claim analysis
+        failed; it is never a verdict."""
         if not claims:
             return VerdictSet(head_sha=snapshot.head.sha, verdicts=[], notes=[NO_CLAIMS_NOTE])
         sent = self._assessor.claims_to_send(claims)
@@ -115,7 +132,15 @@ class StandardReview:
     ) -> VerdictSet:
         saved = await asyncio.to_thread(self._store.save, packet)
         text, shown = render_packet(packet)
-        result = await self._assessor.ask(sent, text)
+        try:
+            result = await self._assessor.ask(sent, text)
+        except _PROVIDER_ERRORS as error:
+            # Only the code: the error's cause can hold the model's reply or the CLI's output.
+            logger.warning(
+                "Couldn't assess the claims",
+                extra={"reason": error.code, "provider": self._provider.id},
+            )
+            return provider_failed(claims, packet.snapshot.head_sha, self._provider, error.message)
         checker: CitationChecker = (
             SnapshotCitationChecker(shown)
             if reader is None

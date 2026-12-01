@@ -117,6 +117,14 @@ button:disabled {
   border-radius: 4px;
 }
 
+.error p {
+  margin: 0;
+}
+
+.error p + p {
+  margin-top: 0.5rem;
+}
+
 .snapshot {
   margin-top: 2rem;
 }

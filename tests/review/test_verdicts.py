@@ -19,11 +19,18 @@ from pr_evidence_reviewer.errors import (
     ProviderFailedError,
     ProviderInvalidOutputError,
     ProviderTimeoutError,
+    ProviderUnavailableError,
+    ReviewerError,
 )
 from pr_evidence_reviewer.evidence.builder import Budgets
 from pr_evidence_reviewer.evidence.store import PacketStore
 from pr_evidence_reviewer.review.standard import StandardReview
-from pr_evidence_reviewer.review.verdicts import NO_CLAIMS_NOTE, SKIPPED_NOTE, SYSTEM_PROMPT
+from pr_evidence_reviewer.review.verdicts import (
+    NO_CLAIMS_NOTE,
+    PROVIDER_FAILED_NOTE,
+    SKIPPED_NOTE,
+    SYSTEM_PROMPT,
+)
 from tests.checkout.fakes import FakeArchiveSource
 from tests.llm.fakes import FakeProvider
 from tests.review.builders import (
@@ -287,6 +294,20 @@ async def test_verdicts_follow_the_claims_order_not_the_reply_order() -> None:
     assert [v.claim_id for v in result.verdicts] == ["c1", "c2"]
 
 
+def assert_every_claim_failed(result: VerdictSet, claims: list[Claim]) -> None:
+    """Every claim is analysis failed with nothing that reads as a verdict."""
+    assert [v.claim_id for v in result.verdicts] == [claim.id for claim in claims]
+    for verdict in result.verdicts:
+        assert verdict.status == "analysis_failed"
+        assert verdict.explanation == ""
+        assert verdict.citations == []
+        assert verdict.missing_tests == verdict.edge_cases == []
+        assert verdict.notes == [PROVIDER_FAILED_NOTE]
+    assert result.dropped_citations == 0
+    assert result.scope_limitations == []
+    assert result.packet_hash is None
+
+
 @pytest.mark.parametrize(
     "reply",
     [
@@ -297,25 +318,80 @@ async def test_verdicts_follow_the_claims_order_not_the_reply_order() -> None:
         {"assessments": [{"claim_id": "c1", "verdict": "supported"}]},
     ],
 )
-async def test_a_reply_off_the_schema_fails_the_whole_request(reply: dict[str, Any]) -> None:
+async def test_a_reply_off_the_schema_marks_every_claim_analysis_failed(
+    reply: dict[str, Any],
+) -> None:
+    """Never a partial result: one bad field fails every claim, not just the one it's in."""
     claim_assessor, _ = assessor(reply)
 
-    with pytest.raises(ProviderInvalidOutputError):
-        await claim_assessor.assess(snapshot(), CLAIMS)
+    result = await claim_assessor.assess(snapshot(), CLAIMS)
+
+    assert_every_claim_failed(result, CLAIMS)
+    assert result.notes == [
+        "Fake model couldn't assess the claims, so every claim is marked as analysis failed. "
+        "Fake model returned a reply that didn't match the expected format. Try again. If it "
+        "keeps failing, choose another model provider."
+    ]
 
 
 @pytest.mark.parametrize(
     "error",
     [
-        ProviderTimeoutError("Claude Code didn't finish."),
-        ProviderFailedError("Claude Code stopped with an error."),
+        ProviderTimeoutError("Claude Code didn't finish within 300 seconds. Try again."),
+        ProviderFailedError("Claude Code stopped with an error (exit code 1). Try again."),
         ProviderInvalidOutputError("Claude Code returned a reply that couldn't be read."),
+        ProviderUnavailableError("Claude Code couldn't be started. Install it, then try again."),
     ],
 )
-async def test_provider_errors_propagate_and_are_never_a_verdict(error: Exception) -> None:
-    claim_assessor, _ = assessor(error)
+async def test_a_provider_failure_marks_every_claim_analysis_failed_never_a_verdict(
+    error: ReviewerError, caplog: pytest.LogCaptureFixture
+) -> None:
+    provider = FakeProvider(error, name="Claude Code", provider_id="claude_code")
+    claim_assessor = Reviewer(provider, new_boundary=lambda: BOUNDARY)
 
-    with pytest.raises(type(error)):
+    with caplog.at_level(logging.INFO):
+        result = await claim_assessor.assess(snapshot(), CLAIMS)
+
+    assert_every_claim_failed(result, CLAIMS)
+    assert result.head_sha == HEAD_SHA
+    assert (result.provider, result.model) == ("claude_code", None)
+    assert result.notes == [
+        "Claude Code couldn't assess the claims, so every claim is marked as analysis failed. "
+        f"{error.message} If it keeps failing, choose another model provider."
+    ]
+    [record] = [r for r in caplog.records if r.getMessage() == "Couldn't assess the claims"]
+    assert record.levelno == logging.WARNING
+    assert (record.reason, record.provider) == (error.code, "claude_code")  # type: ignore[attr-defined]
+    assert record.exc_info is None
+
+
+async def test_claims_past_the_budget_are_also_failed_when_the_provider_fails() -> None:
+    provider = FakeProvider(ProviderTimeoutError("Too slow. Try again."))
+    claim_assessor = Reviewer(provider, max_claims_chars=100)
+
+    result = await claim_assessor.assess(snapshot(), CLAIMS)
+
+    assert_every_claim_failed(result, CLAIMS)
+
+
+async def test_the_model_reply_never_reaches_the_logs_when_it_fails_the_schema(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    reply = {"assessments": [assessment("c1", approve="RAW-MODEL-TEXT")]}
+    claim_assessor, _ = assessor(reply)
+
+    with caplog.at_level(logging.DEBUG):
+        result = await claim_assessor.assess(snapshot(), CLAIMS)
+
+    assert "RAW-MODEL-TEXT" not in result.model_dump_json()
+    assert "RAW-MODEL-TEXT" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+async def test_an_error_that_isnt_a_provider_failure_still_propagates() -> None:
+    claim_assessor, _ = assessor(RuntimeError("the model client broke"))
+
+    with pytest.raises(RuntimeError):
         await claim_assessor.assess(snapshot(), CLAIMS)
 
 
