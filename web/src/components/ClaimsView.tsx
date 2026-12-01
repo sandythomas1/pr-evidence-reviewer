@@ -1,5 +1,5 @@
 import type { Claim, ClaimKind, ClaimSet } from "../types";
-import { AnalysisFailed, ClaimVerdictView, type VerdictsState } from "./VerdictView";
+import { AnalysisFailed, ClaimVerdictView, noneAssessed, type VerdictsState } from "./VerdictView";
 
 const KIND_LABELS: Record<ClaimKind, string> = {
   behavior: "Behavior",
@@ -13,6 +13,7 @@ const KIND_LABELS: Record<ClaimKind, string> = {
 
 const NOT_ASSESSED = "The model didn't return an assessment for this claim.";
 const NOT_CHECKED = "This claim couldn't be checked, so it has no verdict.";
+const NONE_ASSESSED = "None of the claims could be checked, so none of them has a verdict.";
 
 export type ClaimsState =
   { kind: "loading" } | { kind: "error"; message: string } | { kind: "loaded"; claims: ClaimSet };
@@ -48,7 +49,7 @@ function ClaimAssessment({ claim, verdicts }: { claim: Claim; verdicts: Verdicts
   return <ClaimVerdictView verdict={verdict} repo={repo} headSha={set.head_sha} />;
 }
 
-function VerdictsSummary({ verdicts }: { verdicts: VerdictsState }) {
+function VerdictsSummary({ claims, verdicts }: { claims: Claim[]; verdicts: VerdictsState }) {
   if (verdicts.kind === "idle") {
     return (
       <p className="hint">
@@ -74,20 +75,32 @@ function VerdictsSummary({ verdicts }: { verdicts: VerdictsState }) {
   }
 
   const { notes, scope_limitations: notChecked } = verdicts.verdicts;
+  // With no verdict at all, the reason comes first and nothing describes verdicts.
+  const failed = noneAssessed(claims, verdicts.verdicts);
   return (
     <>
-      <p className="hint">
-        Each verdict covers only the evidence the reviewer could read at this commit: the diff and
-        the CI checks, plus, when the repository could be read, a search of its code, its tests, and
-        the functions and classes around each change. Anything under “Not checked” wasn&apos;t used.
-        Reading code can&apos;t prove how it runs, and a test isn&apos;t proof that it ran. You make
-        the approval decision.
-      </p>
-      {notes.map((note) => (
-        <p key={note} className="note">
-          {note}
-        </p>
-      ))}
+      {failed ? (
+        <div className="error" role="alert">
+          {(notes.length > 0 ? notes : [NONE_ASSESSED]).map((note) => (
+            <p key={note}>{note}</p>
+          ))}
+        </div>
+      ) : (
+        <>
+          <p className="hint">
+            Each verdict covers only the evidence the reviewer could read at this commit: the diff
+            and the CI checks, plus, when the repository could be read, a search of its code, its
+            tests, and the functions and classes around each change. Anything under “Not checked”
+            wasn&apos;t used. Reading code can&apos;t prove how it runs, and a test isn&apos;t proof
+            that it ran. You make the approval decision.
+          </p>
+          {notes.map((note) => (
+            <p key={note} className="note">
+              {note}
+            </p>
+          ))}
+        </>
+      )}
       {notChecked.length > 0 && (
         <section aria-labelledby="verdicts-gaps-title" className="gaps">
           <h4 id="verdicts-gaps-title">Not checked</h4>
@@ -122,7 +135,7 @@ function Body({
   const { claims, notes, scope_limitations: notRead, model, provider } = state.claims;
   const found = attribution("Found", providerName, provider, model);
   const checked =
-    verdicts.kind === "loaded"
+    verdicts.kind === "loaded" && !noneAssessed(claims, verdicts.verdicts)
       ? attribution(
           "Checked",
           verdictsProviderName,
@@ -132,7 +145,7 @@ function Body({
       : null;
   return (
     <>
-      {claims.length > 0 && <VerdictsSummary verdicts={verdicts} />}
+      {claims.length > 0 && <VerdictsSummary claims={claims} verdicts={verdicts} />}
       {notes.map((note) => (
         <p key={note} className="note">
           {note}

@@ -147,6 +147,32 @@ export function makeVerdictSet(overrides: Partial<VerdictSet> = {}): VerdictSet 
   };
 }
 
+export const PROVIDER_FAILED_NOTE =
+  "The model provider failed before it assessed this claim, so it has no verdict.";
+export const PROVIDER_FAILURE_NOTE =
+  "Claude Code couldn't assess the claims, so every claim is marked as analysis failed. Claude " +
+  "Code didn't finish within 300 seconds. Try again. If it keeps failing, choose another model " +
+  "provider.";
+
+/** What the runner returns when the model provider fails: every claim analysis failed, one note. */
+export function makeFailedVerdictSet(): VerdictSet {
+  return makeVerdictSet({
+    verdicts: ["c1", "c2"].map((claimId) => ({
+      claim_id: claimId,
+      status: "analysis_failed",
+      explanation: "",
+      citations: [],
+      missing_tests: [],
+      edge_cases: [],
+      dropped_citations: 0,
+      notes: [PROVIDER_FAILED_NOTE],
+    })),
+    dropped_citations: 0,
+    notes: [PROVIDER_FAILURE_NOTE],
+    model: null,
+  });
+}
+
 export function makeCodeCitation(overrides: Partial<CodeCitation> = {}): CodeCitation {
   return {
     kind: "code",

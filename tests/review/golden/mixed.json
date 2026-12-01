@@ -1,0 +1,73 @@
+{
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "verdicts": [
+    {
+      "claim_id": "c1",
+      "status": "supported",
+      "explanation": "What the evidence shows for c1.",
+      "citations": [
+        {
+          "kind": "diff",
+          "path": "src/upload.py",
+          "start_line": 2,
+          "end_line": 3
+        }
+      ],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 1,
+      "notes": [
+        "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit, so it isn't listed as evidence."
+      ]
+    },
+    {
+      "claim_id": "c2",
+      "status": "contradicted",
+      "explanation": "What the evidence shows for c2.",
+      "citations": [
+        {
+          "kind": "check",
+          "name": "tests",
+          "source": "check_run",
+          "status": "completed",
+          "conclusion": "failure"
+        }
+      ],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 0,
+      "notes": []
+    },
+    {
+      "claim_id": "c3",
+      "status": "insufficient_evidence",
+      "explanation": "What the evidence shows for c3.",
+      "citations": [],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 0,
+      "notes": []
+    },
+    {
+      "claim_id": "c4",
+      "status": "analysis_failed",
+      "explanation": "",
+      "citations": [],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 0,
+      "notes": [
+        "The model didn't return an assessment for this claim."
+      ]
+    }
+  ],
+  "dropped_citations": 1,
+  "notes": [
+    "1 claim wasn't assessed by the model, so it's marked as analysis failed.",
+    "1 citation in all was left out because it couldn't be confirmed against the code or CI checks at this commit."
+  ],
+  "scope_limitations": [],
+  "provider": "fake",
+  "model": "fake-1",
+  "packet_hash": "908fd987e6dd4c31a12cfe559819ecd58fd0cd0f63c38c18f60fa8a8495f111e"
+}

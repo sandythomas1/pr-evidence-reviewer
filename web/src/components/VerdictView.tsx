@@ -1,5 +1,6 @@
 import type {
   CheckCitation,
+  Claim,
   ClaimStatus,
   ClaimVerdict,
   CodeCitation,
@@ -38,6 +39,14 @@ function statusDisplay(status: ClaimStatus) {
 }
 
 export const statusLabel = (status: ClaimStatus) => statusDisplay(status).label;
+
+/** True when no claim got a verdict, for example because the model provider failed. */
+export function noneAssessed(claims: Claim[], set: VerdictSet): boolean {
+  return claims.every((claim) => {
+    const verdict = set.verdicts.find((item) => item.claim_id === claim.id);
+    return !verdict || statusDisplay(verdict.status) === STATUS_DISPLAY.analysis_failed;
+  });
+}
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
 // GitHub renders these as documents, where line anchors only work in the plain view.

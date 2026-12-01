@@ -1,0 +1,65 @@
+{
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "verdicts": [
+    {
+      "claim_id": "c1",
+      "status": "insufficient_evidence",
+      "explanation": "What the evidence shows for c1.",
+      "citations": [],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 2,
+      "notes": [
+        "The model judged this claim supported without a citation that checks out against the evidence, so it's marked as insufficient evidence.",
+        "2 citations were left out because they couldn't be confirmed against the code or CI checks at this commit, so they aren't listed as evidence."
+      ]
+    },
+    {
+      "claim_id": "c2",
+      "status": "insufficient_evidence",
+      "explanation": "What the evidence shows for c2.",
+      "citations": [],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 1,
+      "notes": [
+        "The model judged this claim contradicted without a citation that checks out against the evidence, so it's marked as insufficient evidence.",
+        "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit, so it isn't listed as evidence."
+      ]
+    },
+    {
+      "claim_id": "c3",
+      "status": "insufficient_evidence",
+      "explanation": "What the evidence shows for c3.",
+      "citations": [],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 1,
+      "notes": [
+        "The model judged this claim supported without a citation that checks out against the evidence, so it's marked as insufficient evidence.",
+        "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit, so it isn't listed as evidence."
+      ]
+    },
+    {
+      "claim_id": "c4",
+      "status": "insufficient_evidence",
+      "explanation": "What the evidence shows for c4.",
+      "citations": [],
+      "missing_tests": [],
+      "edge_cases": [],
+      "dropped_citations": 1,
+      "notes": [
+        "The model judged this claim contradicted without a citation that checks out against the evidence, so it's marked as insufficient evidence.",
+        "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit, so it isn't listed as evidence."
+      ]
+    }
+  ],
+  "dropped_citations": 5,
+  "notes": [
+    "5 citations in all were left out because they couldn't be confirmed against the code or CI checks at this commit."
+  ],
+  "scope_limitations": [],
+  "provider": "fake",
+  "model": "fake-1",
+  "packet_hash": "908fd987e6dd4c31a12cfe559819ecd58fd0cd0f63c38c18f60fa8a8495f111e"
+}

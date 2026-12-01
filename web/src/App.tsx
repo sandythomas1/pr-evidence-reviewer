@@ -11,7 +11,12 @@ import { ClaimsView, type ClaimsState } from "./components/ClaimsView";
 import { PrLinkForm } from "./components/PrLinkForm";
 import { defaultProvider, ProviderSelect, type ProvidersState } from "./components/ProviderSelect";
 import { SnapshotView } from "./components/SnapshotView";
-import { STATUS_ORDER, statusLabel, type VerdictsState } from "./components/VerdictView";
+import {
+  STATUS_ORDER,
+  noneAssessed,
+  statusLabel,
+  type VerdictsState,
+} from "./components/VerdictView";
 import type {
   Claim,
   ClaimsResponse,
@@ -65,7 +70,12 @@ function announcement(state: State): string {
       const found = `Loaded ${name}. Found ${String(count)} ${count === 1 ? "claim" : "claims"}.`;
       if (state.verdicts.kind === "loading")
         return `${found} Checking them against the diff, the repository's code and tests, and the CI checks. This can take a few minutes…`;
-      if (state.verdicts.kind === "error") return `${found} They couldn't be checked.`;
+      if (
+        state.verdicts.kind === "error" ||
+        (state.verdicts.kind === "loaded" &&
+          noneAssessed(state.claims.claims.claims, state.verdicts.verdicts))
+      )
+        return `${found} They couldn't be checked.`;
       if (state.verdicts.kind === "loaded")
         return `${found} ${verdictSummary(state.verdicts.verdicts)}`;
       return found;

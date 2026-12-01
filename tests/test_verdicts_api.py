@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from collections.abc import Iterator
@@ -15,13 +16,15 @@ from pr_evidence_reviewer.config import Settings
 from pr_evidence_reviewer.errors import CheckoutUnavailableError, ProviderTimeoutError
 from pr_evidence_reviewer.github.archive import GitHubArchiveSource
 from pr_evidence_reviewer.github.client import GitHubClient
-from pr_evidence_reviewer.review.verdicts import INCOMPLETE_NOTE
+from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
+from pr_evidence_reviewer.llm.process import ProcessResult
+from pr_evidence_reviewer.review.verdicts import INCOMPLETE_NOTE, PROVIDER_FAILED_NOTE
 from tests.checkout.fakes import FakeArchiveSource
 from tests.checkout.test_token_secrecy import LOCATION, SENTINELS, TOKEN_SENTINEL, leaky_failure
 from tests.client import local_client
 from tests.fakes import HEAD_SHA, TOKEN, FakeGitHub
 from tests.github.fake_archive import FakeGitHubArchive
-from tests.llm.fakes import FakeProvider
+from tests.llm.fakes import FakeProvider, StubRunner
 
 PR_URL = "https://github.com/acme/shop/pull/7"
 CLAIMS: list[dict[str, Any]] = [
@@ -287,22 +290,92 @@ def test_rejects_a_provider_that_isnt_a_short_string(provider_id: object) -> Non
     assert fake.requests == []
 
 
-def test_provider_errors_use_the_error_envelope_never_a_verdict() -> None:
-    client = make_client(FakeGitHub(), FakeProvider(ProviderTimeoutError("Too slow. Try again.")))
+def assert_every_claim_failed(verdicts: dict[str, Any]) -> None:
+    assert [(v["claim_id"], v["status"]) for v in verdicts["verdicts"]] == [
+        ("c1", "analysis_failed"),
+        ("c2", "analysis_failed"),
+    ]
+    for verdict in verdicts["verdicts"]:
+        assert verdict["explanation"] == ""
+        assert verdict["citations"] == []
+        assert verdict["notes"] == [PROVIDER_FAILED_NOTE]
+
+
+def test_a_provider_failure_marks_every_claim_analysis_failed_with_a_note() -> None:
+    provider = FakeProvider(
+        ProviderTimeoutError("Claude Code didn't finish within 300 seconds. Try again."),
+        provider_id="claude_code",
+        name="Claude Code",
+    )
+    client = make_client(FakeGitHub(), provider)
 
     response = client.post("/api/verdicts", json={"pr_url": PR_URL, "claims": CLAIMS})
 
-    assert response.status_code == 504
-    assert response.json() == {"error": {"code": "llm_timeout", "message": "Too slow. Try again."}}
+    assert response.status_code == 200
+    body = response.json()
+    assert body["snapshot"]["head"]["sha"] == HEAD_SHA
+    verdicts = body["verdicts"]
+    assert_every_claim_failed(verdicts)
+    assert verdicts["head_sha"] == HEAD_SHA
+    assert (verdicts["provider"], verdicts["model"]) == ("claude_code", None)
+    assert verdicts["notes"] == [
+        "Claude Code couldn't assess the claims, so every claim is marked as analysis failed. "
+        "Claude Code didn't finish within 300 seconds. Try again. If it keeps failing, choose "
+        "another model provider."
+    ]
 
 
-def test_a_reply_off_the_schema_is_a_502() -> None:
+def test_a_reply_off_the_schema_marks_every_claim_analysis_failed() -> None:
     client = make_client(FakeGitHub(), FakeProvider({"assessments": [], "verdict": "approve"}))
 
     response = client.post("/api/verdicts", json={"pr_url": PR_URL, "claims": CLAIMS})
 
-    assert response.status_code == 502
-    assert response.json()["error"]["code"] == "llm_invalid_output"
+    assert response.status_code == 200
+    verdicts = response.json()["verdicts"]
+    assert_every_claim_failed(verdicts)
+    assert "didn't match the expected format" in verdicts["notes"][0]
+
+
+RAW_STDOUT = "RAW-CLI-STDOUT-0f3a"
+RAW_STDERR = "RAW-CLI-STDERR-9c1e"
+
+
+def leaky_claude_code(returncode: int, stdout: dict[str, Any]) -> ClaudeCodeProvider:
+    """The real Claude Code adapter over a CLI whose output carries text that must stay inside."""
+    result = ProcessResult(
+        returncode=returncode,
+        stdout=json.dumps(stdout).encode(),
+        stderr=f"Traceback: {RAW_STDERR}".encode(),
+    )
+    return ClaudeCodeProvider(which=lambda _: "/usr/local/bin/claude", runner=StubRunner(result))
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout"),
+    [
+        (1, {"type": "result", "is_error": True, "result": RAW_STDOUT}),
+        (0, {"type": "result", "is_error": False, "structured_output": {"leak": RAW_STDOUT}}),
+    ],
+    ids=["cli-failed", "off-schema"],
+)
+def test_raw_cli_output_and_the_prompt_never_reach_the_note_or_the_logs(
+    caplog: pytest.LogCaptureFixture, returncode: int, stdout: dict[str, Any]
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    client = make_client(FakeGitHub(), leaky_claude_code(returncode, stdout))
+
+    response = client.post("/api/verdicts", json={"pr_url": PR_URL, "claims": CLAIMS})
+
+    assert response.status_code == 200
+    verdicts = response.json()["verdicts"]
+    assert_every_claim_failed(verdicts)
+    assert verdicts["notes"][0].startswith("Claude Code couldn't assess the claims")
+    logged = logged_text(caplog)
+    for raw in (RAW_STDOUT, RAW_STDERR, "Traceback", CLAIMS[0]["statement"], "boundary markers"):
+        assert raw not in response.text
+        assert raw not in logged
+    [record] = [r for r in caplog.records if r.getMessage() == "Couldn't assess the claims"]
+    assert record.reason in ("llm_failed", "llm_invalid_output")  # type: ignore[attr-defined]
 
 
 def test_bad_links_never_reach_github_or_the_model() -> None:
@@ -437,7 +510,7 @@ def logged_text(caplog: pytest.LogCaptureFixture) -> str:
     ("reply", "status"),
     [
         (REPLY, 200),
-        (ProviderTimeoutError("Too slow. Try again."), 504),
+        (ProviderTimeoutError("Too slow. Try again."), 200),
         (RuntimeError("the model client broke"), 500),
     ],
 )

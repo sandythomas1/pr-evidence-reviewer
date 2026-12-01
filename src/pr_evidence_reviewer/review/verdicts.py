@@ -8,7 +8,8 @@ model was shown. Citations that don't check out are dropped and counted, never r
 or contradicted verdict needs a decisive citation: a diff or code line, or a finished check whose
 result matches (passed to support, failed to contradict). Without one it becomes insufficient
 evidence. A claim the model skipped, or one past the claims budget, is marked analysis failed, never
-given a verdict.
+given a verdict. So is every claim when the provider fails: a timeout, a reply off the schema, or a
+CLI that stops or can't start.
 """
 
 import json
@@ -39,6 +40,9 @@ NOT_SENT_NOTE = "The claims are too long to check in one review, so this one was
 INCOMPLETE_NOTE = (
     "Some evidence wasn't checked (see “Not checked” above), so this support may be incomplete. "
     "Look at those gaps before you rely on it."
+)
+PROVIDER_FAILED_NOTE = (
+    "The model provider failed before it assessed this claim, so it has no verdict."
 )
 CI_CONFIG_NOTE = (
     "This pull request changes its own CI setup, so its checks may not be independent evidence."
@@ -179,6 +183,31 @@ def verdict_set(
         model=result.model,
         packet_hash=packet.content_hash(),
     )
+
+
+def provider_failed(
+    claims: list[Claim], head_sha: str, provider: LLMProvider, message: str
+) -> VerdictSet:
+    """Every claim analysis failed, with a note naming the provider.
+
+    `message` must be the provider error's user-safe message: never raw CLI output, stderr, the
+    prompt or the model's reply.
+    """
+    failed = [
+        ClaimVerdict(
+            claim_id=claim.id,
+            status="analysis_failed",
+            explanation="",
+            citations=[],
+            notes=[PROVIDER_FAILED_NOTE],
+        )
+        for claim in claims
+    ]
+    note = (
+        f"{provider.name} couldn't assess the claims, so every claim is marked as analysis failed. "
+        f"{message} If it keeps failing, choose another model provider."
+    )
+    return VerdictSet(head_sha=head_sha, verdicts=failed, notes=[note], provider=provider.id)
 
 
 def _not_sent(claim_id: str) -> ClaimVerdict:

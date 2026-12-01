@@ -2,7 +2,14 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "./api";
 import { App } from "./App";
-import { makeClaimSet, makeProviders, makeSnapshot, makeVerdictSet } from "./test/fixtures";
+import {
+  PROVIDER_FAILURE_NOTE,
+  makeClaimSet,
+  makeFailedVerdictSet,
+  makeProviders,
+  makeSnapshot,
+  makeVerdictSet,
+} from "./test/fixtures";
 import type { ClaimsResponse, PullRequestSnapshot, VerdictsResponse } from "./types";
 
 const LINK = "https://github.com/octo-org/widgets/pull/42";
@@ -376,6 +383,27 @@ describe("App", () => {
     );
     expect(screen.getAllByText("Analysis failed")).toHaveLength(2);
     expect(screen.getByRole("status")).toHaveTextContent("They couldn't be checked.");
+  });
+
+  it("says the claims couldn't be checked when the model provider failed on every claim", async () => {
+    const user = userEvent.setup();
+    render(
+      <App
+        loadProviders={providers}
+        loadSnapshot={() => Promise.resolve(makeSnapshot())}
+        loadClaims={() => Promise.resolve({ snapshot: makeSnapshot(), claims: makeClaimSet() })}
+        loadVerdicts={() =>
+          Promise.resolve({ snapshot: makeSnapshot(), verdicts: makeFailedVerdictSet() })
+        }
+      />,
+    );
+
+    await user.type(screen.getByLabelText("Pull request link"), `${LINK}{Enter}`);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(PROVIDER_FAILURE_NOTE);
+    expect(screen.getAllByText("Analysis failed")).toHaveLength(2);
+    expect(screen.getByRole("status")).toHaveTextContent("They couldn't be checked.");
+    expect(screen.getByRole("status")).not.toHaveTextContent("Checked:");
   });
 
   it("doesn't check anything when there are no claims", async () => {
