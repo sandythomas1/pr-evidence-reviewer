@@ -13,6 +13,8 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 DEFAULT_CHECKOUT_CACHE_MAX_BYTES = 2 * 1024**3
 # How long a saved repository copy or evidence packet is kept unused (review S9: one setting).
 DEFAULT_RETENTION_TTL = timedelta(days=7)
+# Ollama's own default address. Validated at startup by llm.ollama.ollama_endpoint (ADR 0004).
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 
 
 def _default_web_dist() -> Path:
@@ -41,6 +43,9 @@ class Settings:
     data_dir: Path = field(default_factory=_default_data_dir)
     checkout_cache_max_bytes: int = DEFAULT_CHECKOUT_CACHE_MAX_BYTES
     retention_ttl: timedelta = DEFAULT_RETENTION_TTL
+    ollama_url: str = DEFAULT_OLLAMA_URL
+    ollama_model: str | None = None
+    ollama_allow_remote: bool = False
 
     @property
     def packets_dir(self) -> Path:

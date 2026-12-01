@@ -1,4 +1,4 @@
-"""Every registered CLI adapter validates the assessment reply on our side (#18 AC1).
+"""Every registered adapter validates the assessment reply on our side (#18 AC1).
 
 Each case wraps the same reply in that adapter's own output format, through its existing test
 helpers, so a reply off the `AssessmentOutput` schema is rejected by the schema check rather than by
@@ -21,6 +21,7 @@ from pr_evidence_reviewer.review.verdicts import SYSTEM_PROMPT
 from tests.llm import test_claude_code as claude
 from tests.llm import test_codex as codex
 from tests.llm import test_gemini as gemini
+from tests.llm import test_ollama as ollama
 
 pytestmark = pytest.mark.anyio
 
@@ -43,10 +44,15 @@ def gemini_cli(reply: object) -> LLMProvider:
     return gemini.provider(gemini.ok(gemini.output(json.dumps(reply))))[0]
 
 
+def ollama_http(reply: object) -> LLMProvider:
+    return ollama.provider(ollama.answer(ollama.chat(json.dumps(reply))))[0]
+
+
 ADAPTERS = [
     pytest.param(claude_code, id="claude_code"),
     pytest.param(codex_cli, id="codex"),
     pytest.param(gemini_cli, id="gemini"),
+    pytest.param(ollama_http, id="ollama"),
 ]
 
 

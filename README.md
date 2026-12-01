@@ -63,6 +63,27 @@ serves the UI with hot reload and forwards `/api` to the runner.
 The runner only answers requests addressed to `localhost`, `127.0.0.1`, or `[::1]`, so a web page can't
 reach it through DNS rebinding.
 
+## Use a local model with Ollama
+
+With [Ollama](https://ollama.com/) running, the pull request's code never leaves your computer:
+
+```sh
+ollama pull llama3.1:8b
+uv run prev serve --ollama-model llama3.1:8b
+```
+
+Ollama then appears in the provider list. `--ollama-url` points at another address (default
+`http://127.0.0.1:11434`). It must be this computer (`127.0.0.1`, `localhost` or `::1`) unless you also
+pass `--ollama-allow-remote`, which prints a warning each time because every review sends the code there.
+Prefer https for a remote Ollama.
+
+Small models often can't follow the reply format. You'll see "didn't match the expected format", and no
+verdict is shown; try a larger model. Before sending anything, the reviewer asks Ollama how much text the
+model can read at once (at most 65,536 tokens). A review that doesn't fit, or might have been cut short, is
+refused rather than trusted, and so is every review when Ollama can't say; a model with a larger context or
+another provider can take it. Any program on this computer that takes Ollama's port before Ollama does would
+receive the code, so run Ollama before starting a review.
+
 ## What a review looks at
 
 A standard review gives the model one evidence packet for the PR's head commit:

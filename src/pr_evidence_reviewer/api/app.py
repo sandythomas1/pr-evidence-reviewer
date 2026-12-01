@@ -24,6 +24,7 @@ from pr_evidence_reviewer.llm.base import LLMProvider
 from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
 from pr_evidence_reviewer.llm.codex import CodexProvider
 from pr_evidence_reviewer.llm.gemini import GeminiCliProvider
+from pr_evidence_reviewer.llm.ollama import OllamaProvider
 
 
 class HealthResponse(BaseModel):
@@ -49,6 +50,20 @@ def quiet_http_loggers() -> None:
     token (threat T3). Keep the HTTP client loggers at WARNING whatever the root level is."""
     for name in QUIET_HTTP_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
+
+
+def _default_providers(settings: Settings) -> list[LLMProvider]:
+    """The signed-in CLI providers first, then the local model, which is opt-in (needs a model)."""
+    return [
+        ClaudeCodeProvider(),
+        CodexProvider(),
+        GeminiCliProvider(),
+        OllamaProvider(
+            base_url=settings.ollama_url,
+            model=settings.ollama_model,
+            allow_remote=settings.ollama_allow_remote,
+        ),
+    ]
 
 
 def create_app(
@@ -79,11 +94,7 @@ def create_app(
     app = ReviewerApi(title="PR Evidence Reviewer", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.snapshot_source = snapshot_source or GitHubClient(GhCliTokenProvider())
-    app.state.providers = (
-        providers
-        if providers is not None
-        else [ClaudeCodeProvider(), CodexProvider(), GeminiCliProvider()]
-    )
+    app.state.providers = providers if providers is not None else _default_providers(settings)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     install_security_headers(app)
     install_error_handlers(app)
