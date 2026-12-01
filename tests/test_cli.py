@@ -1,20 +1,62 @@
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from pr_evidence_reviewer import cli
 from pr_evidence_reviewer.cli import main
 from pr_evidence_reviewer.config import Settings
 from tests.checkout.fakes import FakeArchiveSource, publish
 
 
 class RecordingServer:
-    def __init__(self) -> None:
+    def __init__(self, events: list[str] | None = None) -> None:
         self.settings: Settings | None = None
+        self.events = events if events is not None else []
 
     def __call__(self, settings: Settings) -> None:
         self.settings = settings
+        self.events.append("server")
+
+
+@pytest.fixture(autouse=True)
+def logging_setup(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record configure_logging calls instead of replacing the test run's own log handlers."""
+    events: list[str] = []
+    monkeypatch.setattr(cli, "configure_logging", lambda: events.append("configure_logging"))
+    return events
+
+
+def test_serve_configures_logging_once_before_the_server_starts(
+    logging_setup: list[str],
+) -> None:
+    main(["serve"], server=RecordingServer(logging_setup))
+
+    assert logging_setup == ["configure_logging", "server"]
+
+
+def test_cache_clear_logs_through_the_same_redacted_setup(
+    tmp_path: Path, logging_setup: list[str]
+) -> None:
+    main(["cache", "clear"], base_settings=settings_in(tmp_path))
+
+    assert logging_setup == ["configure_logging"]
+
+
+def test_uvicorn_uses_our_logging_instead_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
+
+    cli._run_uvicorn(Settings(port=9001, web_dist=tmp_path))
+
+    [kwargs] = calls
+    assert kwargs["log_config"] is None
+    assert kwargs["host"] == "127.0.0.1"
+    assert kwargs["port"] == 9001
 
 
 def test_serve_defaults_to_loopback(capsys: pytest.CaptureFixture[str]) -> None:

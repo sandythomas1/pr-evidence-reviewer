@@ -1,4 +1,5 @@
-"""Reads a GitHub token from the gh CLI when it's needed. The token is never stored or logged."""
+"""Reads a GitHub token from the gh CLI when it's needed. The token is never stored or logged, and
+it's registered for redaction so no log line can show it."""
 
 import shutil
 import subprocess
@@ -6,6 +7,7 @@ from collections.abc import Callable
 from typing import Protocol
 
 from pr_evidence_reviewer.errors import GitHubAuthError
+from pr_evidence_reviewer.observability.redaction import MIN_SECRET_LENGTH, register_secret
 
 GH_TIMEOUT_SECONDS = 10
 SIGN_IN_HINT = "Run `gh auth login` in a terminal, then try again."
@@ -22,10 +24,14 @@ class GhCliTokenProvider:
     """Calls `gh auth token --hostname github.com` for each request that needs a token."""
 
     def __init__(
-        self, which: Callable[[str], str | None] = shutil.which, run: Runner = subprocess.run
+        self,
+        which: Callable[[str], str | None] = shutil.which,
+        run: Runner = subprocess.run,
+        register: Callable[[str], None] = register_secret,
     ):
         self._which = which
         self._run = run
+        self._register = register
 
     def __call__(self) -> str:
         gh = self._which("gh")
@@ -48,6 +54,8 @@ class GhCliTokenProvider:
             ) from error
 
         token = result.stdout.strip()
-        if result.returncode != 0 or not token:
+        # A real gh token is 40+ characters; anything too short to mask can't be one.
+        if result.returncode != 0 or len(token) < MIN_SECRET_LENGTH:
             raise GitHubAuthError(f"You're not signed in to GitHub in gh. {SIGN_IN_HINT}")
+        self._register(token)
         return token

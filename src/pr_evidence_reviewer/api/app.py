@@ -12,6 +12,7 @@ from pr_evidence_reviewer import __version__
 from pr_evidence_reviewer.api import claims, snapshots, verdicts
 from pr_evidence_reviewer.api import providers as providers_api
 from pr_evidence_reviewer.api.errors import install_error_handlers
+from pr_evidence_reviewer.api.review_context import ReviewerApi
 from pr_evidence_reviewer.api.web import install_security_headers, mount_web_ui
 from pr_evidence_reviewer.checkout.cache import ArchiveSource, CheckoutCache
 from pr_evidence_reviewer.config import Settings
@@ -74,7 +75,8 @@ def create_app(
         app.state.packets = packets
         yield
 
-    app = FastAPI(title="PR Evidence Reviewer", version=__version__, lifespan=lifespan)
+    # ReviewerApi puts a review id on every request and on every log line written while handling it.
+    app = ReviewerApi(title="PR Evidence Reviewer", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.snapshot_source = snapshot_source or GitHubClient(GhCliTokenProvider())
     app.state.providers = (
