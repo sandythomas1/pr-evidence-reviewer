@@ -2,8 +2,9 @@
 
 A diff citation must name a changed file and a line range whose every line was shown on the head
 side of that file's diff. A check citation must name a CI check reported for the head commit. A code
-citation must point at lines of a text file in the checkout at the head commit (threat T7). Anything
-else is dropped, and each checker counts its drops by reason for the logs.
+citation must point at lines of a text file in the checkout at the head commit (threat T7). In a deep
+review a code citation to lines the evidence didn't show must quote them (deep threat T2), so a guessed
+line number with no quote can't back a verdict. Anything else is dropped, and each checker counts its drops by reason for the logs.
 
 A check that checks out isn't always decisive: only a finished check that passed can support a claim,
 and only a finished check that failed can contradict one. See check_outcome.
@@ -32,6 +33,7 @@ DropReason = Literal[
     "unknown_path",
     "out_of_range",
     "not_shown",
+    "quote_required",
     "quote_mismatch",
     "not_in_diff",
     "missing_at_head",
@@ -129,7 +131,8 @@ class CheckoutCitationChecker(_DropCounter):
     """Checks citations against the checkout at the head commit as well as the diff and CI checks.
 
     `shown` is what the rendered evidence showed the model; deep review passes None because its
-    agent may read any file. A blob that vanished from the cache raises `CheckoutReadError`, which
+    agent may read any file. Then a citation to lines `index` didn't show needs a quote of at least
+    `MIN_QUOTE_CHARS` that matches them (deep threat T2). A blob that vanished from the cache raises `CheckoutReadError`, which
     the review handles by falling back to the diff.
     """
 
@@ -168,7 +171,7 @@ class CheckoutCitationChecker(_DropCounter):
         return cited
 
     def check_code(self, proposed: ProposedCodeCitation) -> CodeCitation | None:
-        """The five rules in order; the first that fails is the reason recorded."""
+        """The rules in order; the first that fails is the reason recorded."""
         reason, cited = self._code(proposed)
         if reason is not None:
             self._drop(reason)
@@ -195,15 +198,20 @@ class CheckoutCitationChecker(_DropCounter):
         start, end = proposed.start_line, proposed.end_line
         if not 1 <= start <= end <= len(lines) or end - start + 1 > MAX_CITED_LINES:
             return "out_of_range", None
-        if self._shown is not None and not all(
-            self._shown.is_shown(entry.path, line) for line in range(start, end + 1)
-        ):
-            return "not_shown", None
+        if not self._all_shown(entry.path, start, end):
+            if self._shown is not None:
+                return "not_shown", None
+            if len(normalise_quote(proposed.quote)) < MIN_QUOTE_CHARS:
+                return "quote_required", None
         if not _quote_matches(proposed.quote, lines[start - 1 : end]):
             return "quote_mismatch", None
         return None, CodeCitation(
             path=entry.path, start_line=start, end_line=end, commit=self._head_sha
         )
+
+    def _all_shown(self, path: str, start: int, end: int) -> bool:
+        shown: ShownLines = self._index if self._shown is None else self._shown
+        return all(shown.is_shown(path, line) for line in range(start, end + 1))
 
     def _is_head(self, commit: str) -> bool:
         """The head commit, in full or as a prefix of at least 7 hex digits. Never another commit."""

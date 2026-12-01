@@ -106,6 +106,7 @@ export function makeVerdictSet(overrides: Partial<VerdictSet> = {}): VerdictSet 
       {
         claim_id: "c1",
         status: "supported",
+        mode: "standard",
         explanation: "The upload loop now tries three times before giving up.",
         citations: [
           { kind: "diff", path: "src/upload.py", start_line: 10, end_line: 14 },
@@ -125,6 +126,7 @@ export function makeVerdictSet(overrides: Partial<VerdictSet> = {}): VerdictSet 
       {
         claim_id: "c2",
         status: "insufficient_evidence",
+        mode: "standard",
         explanation: "The test file changed, but the tests check failed.",
         citations: [],
         missing_tests: [],
@@ -160,6 +162,7 @@ export function makeFailedVerdictSet(): VerdictSet {
     verdicts: ["c1", "c2"].map((claimId) => ({
       claim_id: claimId,
       status: "analysis_failed",
+      mode: "standard",
       explanation: "",
       citations: [],
       missing_tests: [],

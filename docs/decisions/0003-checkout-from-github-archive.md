@@ -54,7 +54,8 @@ reasons:
 
 *Rejected: writing a real working tree now.* It brings back the file-name threats (case folding,
 `MAX_PATH`, 8.3 short names, alternate data streams, reserved names). Deep review (#23) will
-materialise one from the verified store with a dedicated writer.
+materialise one from the verified store with a dedicated writer
+([ADR 0006](0006-deep-review-read-only-agent.md)).
 
 ## Consequences
 

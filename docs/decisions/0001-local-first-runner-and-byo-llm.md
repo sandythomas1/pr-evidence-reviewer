@@ -67,6 +67,8 @@ syftnotes is a desktop app. Its approach works because keys and CLIs stay on the
   the schedule slips.
 - Any provider that can't return valid structured verdicts (for example, a small Ollama model) must fail
   with a clear message. It must never produce an unvalidated verdict.
-- Any CLI agent with tools is a prompt-injection risk. Read-only tool allowlists
-  (`claude --allowedTools Read,Grep,Glob`, `codex --sandbox read-only`) and validating every citation
-  are required, not optional.
+- Any CLI agent with tools is a prompt-injection risk. Read-only tool restrictions and validating every
+  citation are required, not optional. *Amended by [ADR 0006](0006-deep-review-read-only-agent.md):* the
+  restriction is Claude Code's `--tools Read,Grep,Glob --restricted` (a permission pre-approval flag
+  would widen access, not limit it), and Codex is refused for deep review because it can only read files
+  through its shell.

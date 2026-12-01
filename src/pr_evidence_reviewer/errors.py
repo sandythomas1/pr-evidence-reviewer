@@ -97,6 +97,22 @@ class UnknownProviderError(ReviewerError):
     http_status = 422
 
 
+class DeepReviewUnsupportedError(ReviewerError):
+    """Deep review was asked of a provider that can't explore a repository read-only. It's refused,
+    never quietly run as a standard review."""
+
+    code = "deep_review_unsupported"
+    http_status = 422
+
+
+class DeepReviewBusyError(ReviewerError):
+    """Another deep review is running. Deep reviews don't queue: each holds a working copy and an
+    agent process, so the runner does one at a time (threat T7)."""
+
+    code = "deep_review_busy"
+    http_status = 429
+
+
 class KeyStoreUnsafeError(ReviewerError):
     """The API key file could be read or changed by someone else, or isn't a plain file, so it's
     refused. The message says how to fix it and never quotes the file's contents."""

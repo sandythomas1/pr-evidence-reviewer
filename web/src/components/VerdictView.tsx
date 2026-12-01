@@ -6,6 +6,7 @@ import type {
   CodeCitation,
   DiffCitation,
   PullRequestRef,
+  ReviewMode,
   VerdictSet,
 } from "../types";
 import { checkOutcome } from "./SnapshotView";
@@ -23,6 +24,23 @@ const STATUS_DISPLAY: Record<ClaimStatus, { label: string; icon: string; tone: s
   insufficient_evidence: { label: "Insufficient evidence", icon: "?", tone: "pending" },
   analysis_failed: { label: "Analysis failed", icon: "!", tone: "neutral" },
 };
+
+/** Which review produced the verdict, as words rather than a colour. */
+const MODE_LABELS: Record<ReviewMode, string> = {
+  standard: "Standard review",
+  deep: "Deep review",
+};
+
+/** A newer runner may send a mode this page doesn't know; it then shows no label at all. */
+function ModeLabel({ mode }: { mode: ReviewMode }) {
+  if (!Object.hasOwn(MODE_LABELS, mode)) return null;
+  return (
+    <>
+      <span className="visually-hidden">, </span>
+      <span className="mode-label">{MODE_LABELS[mode]}</span>
+    </>
+  );
+}
 
 export const STATUS_ORDER: ClaimStatus[] = [
   "supported",
@@ -145,6 +163,7 @@ export function ClaimVerdictView({
     <div className="verdict">
       <p className="verdict-status">
         <StatusBadge status={verdict.status} />
+        <ModeLabel mode={verdict.mode} />
       </p>
       {verdict.explanation && <p>{verdict.explanation}</p>}
       {verdict.notes.map((note) => (

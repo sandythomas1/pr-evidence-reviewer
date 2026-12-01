@@ -291,6 +291,12 @@ td code {
   font-size: 0.95em;
 }
 
+.mode-label {
+  margin-left: 0.6rem;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
 .verdict h4 {
   margin: 0.75rem 0 0.25rem;
   font-size: 0.95em;

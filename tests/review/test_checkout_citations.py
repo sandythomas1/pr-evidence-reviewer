@@ -126,7 +126,7 @@ def test_the_first_failing_rule_is_the_one_recorded(reader: CheckoutReader) -> N
 def test_a_span_longer_than_300_lines_is_out_of_range(tmp_path: Path) -> None:
     long_file = "".join(f"{n}\n" for n in range(400)).encode()
     long_reader = reader_for(tmp_path, {"long.txt": long_file})
-    checks = checker(long_reader)
+    checks = checker(long_reader, Shown({"long.txt": range(1, 401)}))
 
     assert checks.check_code(code(path="long.txt", start=1, end=300)) is not None
     assert checks.check_code(code(path="long.txt", start=1, end=301)) is None
@@ -142,11 +142,32 @@ def test_with_shown_lines_every_cited_line_must_have_been_shown(reader: Checkout
     assert checks.drop_reasons() == {"not_shown": 2}
 
 
-def test_without_shown_lines_any_line_at_head_can_be_cited(reader: CheckoutReader) -> None:
-    """Deep review lets the agent read any file, so there's no rendered packet to check against."""
-    cited = checker(reader, None).check_code(code(start=29, end=30))
+def test_without_shown_lines_any_quoted_line_at_head_can_be_cited(reader: CheckoutReader) -> None:
+    """Deep review lets the agent read any file, so a line the packet didn't show still counts."""
+    cited = checker(reader, None).check_code(code(start=29, end=30, quote="line 30 of the upload"))
 
     assert cited == CodeCitation(path="src/upload.py", start_line=29, end_line=30, commit=HEAD_SHA)
+
+
+@pytest.mark.parametrize("quote", ["", "line 29", "   ", "line 3 of the upload"])
+def test_deep_a_line_the_evidence_didnt_show_needs_a_quote_that_matches(
+    reader: CheckoutReader, quote: str
+) -> None:
+    """Deep threat T2: a guessed line number with no real quote can't back a verdict."""
+    checks = checker(reader, None)
+
+    assert checks.check_code(code(start=29, end=30, quote=quote)) is None
+    reason = "quote_mismatch" if len(quote.strip()) >= 8 else "quote_required"
+    assert checks.drop_reasons() == {reason: 1}
+
+
+def test_deep_a_line_the_evidence_showed_keeps_todays_quote_rule(reader: CheckoutReader) -> None:
+    """Lines 2 and 3 of src/upload.py are in the shown diff, so an empty quote is still fine."""
+    checks = checker(reader, None)
+
+    assert checks.check_code(code(start=2, end=3, quote="")) is not None
+    assert checks.check_code(code(start=3, end=5, quote="")) is None
+    assert checks.drop_reasons() == {"quote_required": 1}
 
 
 def test_a_diff_citation_must_be_shown_in_the_diff_and_exist_at_head(

@@ -1,12 +1,27 @@
 import asyncio
+from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+from pydantic import BaseModel
 
-from pr_evidence_reviewer.errors import ProviderUnavailableError, UnknownProviderError
-from pr_evidence_reviewer.llm.base import ProviderStatus
-from pr_evidence_reviewer.llm.selection import resolve_provider, select_provider
+from pr_evidence_reviewer.errors import (
+    DeepReviewUnsupportedError,
+    ProviderUnavailableError,
+    UnknownProviderError,
+)
+from pr_evidence_reviewer.llm.base import ProviderStatus, StructuredRequest, StructuredResult
+from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
+from pr_evidence_reviewer.llm.codex import CodexProvider
+from pr_evidence_reviewer.llm.selection import (
+    DEEP_PROVIDER_IDS,
+    resolve_deep_provider,
+    resolve_provider,
+    select_deep_provider,
+    select_provider,
+)
 from pr_evidence_reviewer.observability.context import current_review_id, review_context
-from tests.llm.fakes import FakeProvider
+from tests.llm.fakes import FakeProvider, StubRunner
 
 MISSING = FakeProvider(available=False, provider_id="missing", name="Missing")
 READY = FakeProvider(provider_id="ready", name="Ready")
@@ -97,3 +112,170 @@ async def test_resolve_provider_keeps_the_review_id_for_the_logs() -> None:
         await resolve_provider([provider], None)
 
     assert provider.review_ids == ["review-1234"]
+
+
+# --- deep review (FR1, FR4, AC1, T5) -----------------------------------------------------------
+
+CODEX_REFUSAL = (
+    "Codex can't do a deep review: it can only read a repository through its shell, which could "
+    "run the pull request's code. Choose Claude Code for a deep review, or run a standard review."
+)
+
+
+class StatusSpy(FakeProvider):
+    """Counts status() calls, so a refused provider can be shown never to have been probed."""
+
+    def __init__(self, provider_id: str, name: str, *, available: bool = True) -> None:
+        super().__init__(available=available, provider_id=provider_id, name=name)
+        self.status_calls = 0
+
+    def status(self) -> ProviderStatus:
+        self.status_calls += 1
+        return super().status()
+
+
+class FakeExplorer(StatusSpy):
+    """Has every attribute of an AgentExplorer. Only its id decides whether it's trusted."""
+
+    async def explore_structured[T: BaseModel](
+        self,
+        request: StructuredRequest[T],
+        workdir: Path,
+        *,
+        timeout: float,
+        max_output_bytes: int,
+    ) -> StructuredResult[T]:
+        raise AssertionError("never explored in selection tests")
+
+
+def claude(runner: StubRunner | None = None, *, installed: bool = True) -> ClaudeCodeProvider:
+    return ClaudeCodeProvider(
+        which=lambda _: "/usr/local/bin/claude" if installed else None,
+        runner=runner or StubRunner(AssertionError("never run")),
+    )
+
+
+def test_deep_review_is_offered_only_by_claude_code() -> None:
+    assert frozenset({"claude_code"}) == DEEP_PROVIDER_IDS
+
+
+def test_deep_review_picks_claude_code_by_name() -> None:
+    chosen = claude()
+
+    assert select_deep_provider([StatusSpy("codex", "Codex"), chosen], "claude_code") is chosen
+
+
+def test_codex_is_refused_with_its_own_reason_without_being_probed() -> None:
+    codex = StatusSpy("codex", "Codex")
+
+    with pytest.raises(DeepReviewUnsupportedError) as raised:
+        select_deep_provider([claude(), codex], "codex")
+
+    assert raised.value.http_status == 422
+    assert raised.value.code == "deep_review_unsupported"
+    assert raised.value.message == CODEX_REFUSAL
+    assert codex.status_calls == 0
+
+
+def test_a_codex_stub_that_claims_to_explore_is_still_refused() -> None:
+    runner = StubRunner(AssertionError("never run"))
+    codex = CodexProvider(which=lambda _: "/usr/local/bin/codex", runner=runner)
+    codex.explore_structured = FakeExplorer.explore_structured.__get__(codex)  # type: ignore[attr-defined]
+
+    with pytest.raises(DeepReviewUnsupportedError, match="Codex can't do a deep review"):
+        select_deep_provider([codex], "codex")
+    with pytest.raises(DeepReviewUnsupportedError):
+        select_deep_provider([codex])
+    assert runner.argv == []
+
+
+@pytest.mark.parametrize(("provider_id", "name"), [("gemini", "Gemini CLI"), ("ollama", "Ollama")])
+def test_other_providers_are_refused_with_the_generic_reason(provider_id: str, name: str) -> None:
+    other = FakeExplorer(provider_id, name)
+
+    with pytest.raises(DeepReviewUnsupportedError) as raised:
+        select_deep_provider([claude(), other], provider_id)
+
+    assert raised.value.message == (
+        f"{name} doesn't offer deep review. "
+        "Choose Claude Code for a deep review, or run a standard review."
+    )
+    assert other.status_calls == 0
+
+
+def test_a_mock_provider_is_refused() -> None:
+    mock = MagicMock()
+    mock.id = "mock"
+    mock.name = "Mock"
+
+    with pytest.raises(DeepReviewUnsupportedError):
+        select_deep_provider([mock], "mock")
+    with pytest.raises(DeepReviewUnsupportedError):
+        select_deep_provider([mock])
+    mock.status.assert_not_called()
+    mock.explore_structured.assert_not_called()
+
+
+def test_a_claude_code_id_without_the_explorer_method_is_refused() -> None:
+    impostor = StatusSpy("claude_code", "Claude Code")
+
+    with pytest.raises(DeepReviewUnsupportedError):
+        select_deep_provider([impostor], "claude_code")
+    assert impostor.status_calls == 0
+
+
+def test_an_unknown_deep_provider_is_a_422_without_echoing_it() -> None:
+    with pytest.raises(UnknownProviderError) as raised:
+        select_deep_provider([claude()], "<script>")
+
+    assert raised.value.http_status == 422
+    assert "<script>" not in raised.value.message
+
+
+def test_claude_code_not_installed_is_a_503_with_its_reason() -> None:
+    with pytest.raises(ProviderUnavailableError, match="isn't installed") as raised:
+        select_deep_provider([claude(installed=False)], "claude_code")
+
+    assert raised.value.http_status == 503
+
+
+def test_without_a_name_deep_review_picks_the_first_ready_explorer() -> None:
+    codex = StatusSpy("codex", "Codex")
+    chosen = claude()
+
+    assert select_deep_provider([codex, chosen]) is chosen
+    assert codex.status_calls == 0
+
+
+def test_without_a_name_and_no_explorer_offered_deep_review_is_refused() -> None:
+    codex = StatusSpy("codex", "Codex")
+    gemini = StatusSpy("gemini", "Gemini CLI")
+
+    with pytest.raises(DeepReviewUnsupportedError) as raised:
+        select_deep_provider([codex, gemini])
+
+    assert raised.value.message == (
+        "No model provider here offers deep review. Run a standard review instead."
+    )
+    assert codex.status_calls == gemini.status_calls == 0
+
+
+def test_without_a_name_and_claude_code_not_ready_explains_why() -> None:
+    with pytest.raises(ProviderUnavailableError, match="isn't installed"):
+        select_deep_provider([StatusSpy("codex", "Codex"), claude(installed=False)])
+
+
+@pytest.mark.anyio
+async def test_resolve_deep_provider_checks_status_off_the_event_loop() -> None:
+    probe = LoopCheckingProvider()
+    explorer = FakeExplorer("claude_code", "Claude Code")
+    explorer.status = probe.status  # type: ignore[method-assign]
+
+    assert await resolve_deep_provider([explorer], "claude_code") is explorer
+    assert probe.loop_was_running == [False]
+
+
+@pytest.mark.anyio
+async def test_resolve_deep_provider_raises_the_refusal() -> None:
+    with pytest.raises(DeepReviewUnsupportedError, match="Codex can't"):
+        await resolve_deep_provider([StatusSpy("codex", "Codex")], "codex")

@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from pr_evidence_reviewer.api.errors import install_error_handlers
 from pr_evidence_reviewer.api.review_context import ReviewerApi
 from pr_evidence_reviewer.api.web import install_security_headers, mount_web_ui
 from pr_evidence_reviewer.checkout.cache import ArchiveSource, CheckoutCache
+from pr_evidence_reviewer.checkout.working_tree import STARTUP_STALE_SECONDS, sweep_stale_trees
 from pr_evidence_reviewer.config import Settings
 from pr_evidence_reviewer.errors import ReviewerError
 from pr_evidence_reviewer.evidence.store import PacketStore
@@ -102,6 +104,12 @@ def create_app(
             also_retain=packets.remove_expired_if_due,
         )
         app.state.packets = packets
+        # Deep reviews run one at a time (threat T7), and working copies a hard kill left behind
+        # are removed before the first one starts (threat T6).
+        app.state.deep_reviews = asyncio.Semaphore(settings.deep_review_max_concurrent)
+        await asyncio.to_thread(
+            sweep_stale_trees, settings.worktrees_dir, older_than=STARTUP_STALE_SECONDS
+        )
         _load_keys(app.state.keys)
         yield
 

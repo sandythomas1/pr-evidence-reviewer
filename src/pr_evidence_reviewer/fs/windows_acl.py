@@ -145,6 +145,13 @@ if sys.platform == "win32":
         wintypes.DWORD,
         wintypes.HANDLE,
     )
+    _CreateDirectoryW = _bind(
+        _kernel32,
+        "CreateDirectoryW",
+        wintypes.BOOL,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(_SecurityAttributes),
+    )
     _OpenProcessToken = _bind(
         _advapi32,
         "OpenProcessToken",
@@ -267,6 +274,30 @@ if sys.platform == "win32":
     def owner_only_sddl(sid: str) -> str:
         """Owner `sid`, a protected DACL (nothing inherited), and one full-control ACE for `sid`."""
         return f"O:{sid}D:P(A;;FA;;;{sid})"
+
+    def owner_only_dir_sddl(sid: str) -> str:
+        """`owner_only_sddl` for a folder: the one ACE is inherited by what's made inside it."""
+        return f"O:{sid}D:P(A;OICI;FA;;;{sid})"
+
+    def create_owner_only_dir(path: Path) -> None:
+        """Create the folder `path`, owner-only from the moment it exists. Raises FileExistsError
+        when the name is taken, a link or junction included (CreateDirectoryW never follows one)."""
+        descriptor = ctypes.c_void_p()
+        if not _ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            owner_only_dir_sddl(current_user_sid()),
+            _SDDL_REVISION_1,
+            ctypes.byref(descriptor),
+            None,
+        ):
+            raise _last_error()
+        try:
+            attributes = _SecurityAttributes(
+                ctypes.sizeof(_SecurityAttributes), descriptor.value, False
+            )
+            if not _CreateDirectoryW(str(path), ctypes.byref(attributes)):
+                raise _last_error()
+        finally:
+            _LocalFree(descriptor)
 
     def create_owner_only(path: Path) -> int:
         """Create `path` for writing, owner-only from the moment it exists, and return a CRT fd.

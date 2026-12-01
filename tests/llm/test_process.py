@@ -138,3 +138,83 @@ async def test_arguments_are_not_interpreted_by_a_shell(tmp_path: Path) -> None:
     )
 
     assert result.stdout.decode() == hostile
+
+
+GRANDCHILD_STARTED_THEN_EXIT = f"""
+import os, subprocess, sys, time
+subprocess.Popen(
+    [sys.executable, "-I", "-c", {GRANDCHILD!r}, sys.argv[1]],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+for _ in range(100):
+    if os.path.exists(sys.argv[1]):
+        break
+    time.sleep(0.05)
+"""
+
+
+async def assert_stopped_growing(log: Path) -> None:
+    assert log.exists()
+    size_after_run = log.stat().st_size
+    await asyncio.sleep(1)
+    assert log.stat().st_size == size_after_run
+
+
+async def test_kill_tree_after_run_ends_what_an_exited_process_left_behind(
+    tmp_path: Path,
+) -> None:
+    log = tmp_path / "grandchild.log"
+
+    result = await AsyncProcessRunner().run(
+        [*python(GRANDCHILD_STARTED_THEN_EXIT), str(log)],
+        stdin=b"",
+        cwd=tmp_path,
+        timeout=10,
+        max_output_bytes=1000,
+        kill_tree_after_run=True,
+    )
+
+    assert result.returncode == 0
+    await assert_stopped_growing(log)
+
+
+async def test_kill_tree_after_run_also_holds_when_the_run_times_out(tmp_path: Path) -> None:
+    log = tmp_path / "grandchild.log"
+
+    with pytest.raises(ProcessTimeoutError):
+        await AsyncProcessRunner().run(
+            [*python(CHILD_THAT_RELAUNCHES), str(log)],
+            stdin=b"",
+            cwd=tmp_path,
+            timeout=3,
+            max_output_bytes=1000,
+            kill_tree_after_run=True,
+        )
+
+    await assert_stopped_growing(log)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Job Objects exist only on Windows")
+async def test_a_job_object_that_cannot_be_made_still_lets_the_run_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from pr_evidence_reviewer.llm import process as process_module
+
+    def refuse(_pid: int) -> None:
+        raise PermissionError(5, "Access is denied", str(tmp_path / "secret-name"))
+
+    monkeypatch.setattr(process_module, "KillOnCloseJob", refuse)
+
+    result = await AsyncProcessRunner().run(
+        python("print('ok', end='')"),
+        stdin=b"",
+        cwd=tmp_path,
+        timeout=10,
+        max_output_bytes=1000,
+        kill_tree_after_run=True,
+    )
+
+    assert result.stdout == b"ok"
+    warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+    assert [record.getMessage() for record in warnings] == ["Provider process tree not contained"]
+    assert "secret-name" not in caplog.text

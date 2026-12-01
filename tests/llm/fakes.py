@@ -59,6 +59,7 @@ class StubRunner:
         self.timeout = 0.0
         self.max_output_bytes = 0
         self.env: dict[str, str] | None = None
+        self.kill_tree_after_run = False
 
     async def run(
         self,
@@ -69,7 +70,9 @@ class StubRunner:
         timeout: float,
         max_output_bytes: int,
         env: Mapping[str, str] | None = None,
+        kill_tree_after_run: bool = False,
     ) -> ProcessResult:
+        self.kill_tree_after_run = kill_tree_after_run
         self.argv = list(argv)
         self.stdin = stdin
         self.cwd = cwd

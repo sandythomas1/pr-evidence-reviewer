@@ -16,6 +16,7 @@ import json
 import logging
 import secrets
 from collections.abc import Callable
+from typing import Protocol
 
 from pr_evidence_reviewer.domain.claims import Claim
 from pr_evidence_reviewer.domain.evidence import EvidencePacket
@@ -114,24 +115,39 @@ class ClaimAssessor:
 
     def claims_to_send(self, claims: list[Claim]) -> list[Claim]:
         """The leading claims whose statements and quotes fit the budget together."""
-        sent: list[Claim] = []
-        used = 0
-        for claim in claims:
-            used += len(claim.statement) + len(claim.quote)
-            if used > self._max_claims_chars:
-                break
-            sent.append(claim)
-        return sent
+        return claims_within(claims, self._max_claims_chars)
+
+    def request(
+        self, sent: list[Claim], evidence: str, system_prompt: str = SYSTEM_PROMPT
+    ) -> StructuredRequest[AssessmentOutput]:
+        return assessment_request(sent, evidence, self._new_boundary, system_prompt)
 
     async def ask(self, sent: list[Claim], evidence: str) -> StructuredResult[AssessmentOutput]:
         """One model call for all sent claims. Provider errors propagate; they are never a verdict."""
-        return await self._provider.complete_structured(
-            StructuredRequest(
-                system_prompt=SYSTEM_PROMPT,
-                user_content=wrap_untrusted(sent, evidence, self._new_boundary),
-                output_type=AssessmentOutput,
-            )
-        )
+        return await self._provider.complete_structured(self.request(sent, evidence))
+
+
+def claims_within(claims: list[Claim], max_chars: int) -> list[Claim]:
+    """The leading claims whose statements and quotes fit `max_chars` together."""
+    sent: list[Claim] = []
+    used = 0
+    for claim in claims:
+        used += len(claim.statement) + len(claim.quote)
+        if used > max_chars:
+            break
+        sent.append(claim)
+    return sent
+
+
+def assessment_request(
+    sent: list[Claim], evidence: str, new_boundary: Callable[[], str], system_prompt: str
+) -> StructuredRequest[AssessmentOutput]:
+    """The claims and the evidence, wrapped as untrusted data, asking for an AssessmentOutput."""
+    return StructuredRequest(
+        system_prompt=system_prompt,
+        user_content=wrap_untrusted(sent, evidence, new_boundary),
+        output_type=AssessmentOutput,
+    )
 
 
 def verdict_set(
@@ -185,29 +201,45 @@ def verdict_set(
     )
 
 
+class Named(Protocol):
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def name(self) -> str: ...
+
+
 def provider_failed(
-    claims: list[Claim], head_sha: str, provider: LLMProvider, message: str
+    claims: list[Claim], head_sha: str, provider: Named, message: str
 ) -> VerdictSet:
     """Every claim analysis failed, with a note naming the provider.
 
     `message` must be the provider error's user-safe message: never raw CLI output, stderr, the
     prompt or the model's reply.
     """
+    note = (
+        f"{provider.name} couldn't assess the claims, so every claim is marked as analysis failed. "
+        f"{message} If it keeps failing, choose another model provider."
+    )
+    return all_failed(claims, head_sha, note, provider.id, claim_note=PROVIDER_FAILED_NOTE)
+
+
+def all_failed(
+    claims: list[Claim], head_sha: str, note: str, provider_id: str, *, claim_note: str
+) -> VerdictSet:
+    """Every claim analysis failed: `note` says why for the review, `claim_note` on each claim.
+    Both must be fixed, user-safe text."""
     failed = [
         ClaimVerdict(
             claim_id=claim.id,
             status="analysis_failed",
             explanation="",
             citations=[],
-            notes=[PROVIDER_FAILED_NOTE],
+            notes=[claim_note],
         )
         for claim in claims
     ]
-    note = (
-        f"{provider.name} couldn't assess the claims, so every claim is marked as analysis failed. "
-        f"{message} If it keeps failing, choose another model provider."
-    )
-    return VerdictSet(head_sha=head_sha, verdicts=failed, notes=[note], provider=provider.id)
+    return VerdictSet(head_sha=head_sha, verdicts=failed, notes=[note], provider=provider_id)
 
 
 def _not_sent(claim_id: str) -> ClaimVerdict:

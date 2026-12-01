@@ -130,3 +130,13 @@ def test_a_folder_others_can_write_with_no_file_in_it_reads_as_none(
     folder.chmod(mode)
 
     assert read_owner_only(folder / NAME, CAP) is None
+
+
+@pytest.mark.usefixtures("no_umask")
+def test_a_new_working_copy_file_is_exactly_0600_with_no_exec_bit(tmp_path: Path) -> None:
+    target = tmp_path / "run.sh"
+
+    owner_only.create_new_owner_only(target, b"#!/bin/sh\necho hi\n")
+
+    assert mode_of(target) == 0o600
+    assert os.lstat(target).st_mode & 0o111 == 0

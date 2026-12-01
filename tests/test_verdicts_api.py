@@ -1,6 +1,8 @@
 import json
 import logging
+import os
 import re
+import time
 from collections.abc import Iterator
 from contextlib import ExitStack
 from pathlib import Path
@@ -11,13 +13,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pr_evidence_reviewer.api.app import create_app
+from pr_evidence_reviewer.api.verdicts import DEEP_REVIEW_BUSY
 from pr_evidence_reviewer.checkout.cache import ArchiveSource
 from pr_evidence_reviewer.config import Settings
 from pr_evidence_reviewer.errors import CheckoutUnavailableError, ProviderTimeoutError
 from pr_evidence_reviewer.github.archive import GitHubArchiveSource
 from pr_evidence_reviewer.github.client import GitHubClient
 from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
-from pr_evidence_reviewer.llm.process import ProcessResult
+from pr_evidence_reviewer.llm.codex import CodexProvider
+from pr_evidence_reviewer.llm.process import ProcessResult, ProcessTimeoutError
+from pr_evidence_reviewer.llm.selection import CODEX_DEEP_REFUSAL
 from pr_evidence_reviewer.review.verdicts import INCOMPLETE_NOTE, PROVIDER_FAILED_NOTE
 from tests.checkout.fakes import FakeArchiveSource
 from tests.checkout.test_token_secrecy import LOCATION, SENTINELS, TOKEN_SENTINEL, leaky_failure
@@ -89,11 +94,11 @@ def _app_dirs(tmp_path: Path) -> Iterator[None]:
 
 
 def make_client(
-    fake: FakeGitHub, *providers: Any, archive: ArchiveSource | None = None
+    fake: FakeGitHub, *providers: Any, archive: ArchiveSource | None = None, **overrides: Any
 ) -> TestClient:
     """A started app (its lifespan builds the checkout cache) with hermetic directories."""
     github = GitHubClient(lambda: TOKEN, transport=fake.transport())
-    settings = Settings(cache_dir=_Apps.root / "cache", data_dir=_Apps.root / "data")
+    settings = Settings(cache_dir=_Apps.root / "cache", data_dir=_Apps.root / "data", **overrides)
     app = create_app(
         settings,
         snapshot_source=github,
@@ -563,3 +568,146 @@ def test_the_model_reads_the_repository_evidence_from_the_packet() -> None:
     assert "Definition: --- function refund_once in src/refunds.py, lines 4-7 ---" in evidence
     assert "      4 | def refund_once(order):" in evidence
     assert "      7 |     return order.refund()" in evidence
+
+
+# --- deep review (#23) ---------------------------------------------------------------------------
+
+CLAUDE = "/usr/local/bin/claude"
+
+
+def deep_claude(result: ProcessResult | Exception) -> tuple[ClaudeCodeProvider, StubRunner]:
+    """The real Claude Code adapter over a stubbed CLI. Its status needs only `which`."""
+    runner = StubRunner(result)
+    environ = {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "sk-" + "ant-" + "x" * 20}
+    return ClaudeCodeProvider(which=lambda _: CLAUDE, runner=runner, environ=environ), runner
+
+
+def claude_reply(reply: dict[str, Any]) -> ProcessResult:
+    envelope = {"type": "result", "is_error": False, "structured_output": reply}
+    return ProcessResult(returncode=0, stdout=json.dumps(envelope).encode(), stderr=b"")
+
+
+def worktrees() -> Path:
+    return _Apps.root / "cache" / "worktrees"
+
+
+def left_over_trees() -> list[str]:
+    return sorted(os.listdir(worktrees())) if worktrees().exists() else []
+
+
+def deep_request(**extra: Any) -> dict[str, Any]:
+    return {"pr_url": PR_URL, "claims": CLAIMS, "mode": "deep", **extra}
+
+
+def test_without_a_mode_every_verdict_is_standard() -> None:
+    client = make_client(FakeGitHub(), FakeProvider(REPLY))
+
+    response = client.post("/api/verdicts", json={"pr_url": PR_URL, "claims": CLAIMS})
+
+    assert response.status_code == 200
+    assert {v["mode"] for v in response.json()["verdicts"]["verdicts"]} == {"standard"}
+
+
+def test_a_deep_review_runs_the_read_only_agent_in_a_working_copy() -> None:
+    claude, runner = deep_claude(claude_reply(REPLY))
+    client = make_client(FakeGitHub(), claude)
+
+    response = client.post("/api/verdicts", json=deep_request())
+
+    assert response.status_code == 200
+    verdicts = response.json()["verdicts"]
+    assert [(v["claim_id"], v["status"], v["mode"]) for v in verdicts["verdicts"]] == [
+        ("c1", "supported", "deep"),
+        ("c2", "insufficient_evidence", "deep"),
+    ]
+    assert runner.argv[runner.argv.index("--tools") + 1] == "Read,Grep,Glob"
+    assert "--restricted" in runner.argv
+    assert "--add-dir" not in runner.argv
+    assert runner.cwd is not None
+    assert runner.cwd.parent == worktrees()
+    assert sorted(runner.cwd_contents) == ["src", "tests"]
+    assert runner.env is not None
+    assert "ANTHROPIC_API_KEY" not in runner.env
+    assert left_over_trees() == []
+
+
+def test_codex_is_refused_for_a_deep_review_before_github_is_called() -> None:
+    fake = FakeGitHub()
+    codex_runner = StubRunner(ProcessResult(returncode=0, stdout=b"", stderr=b""))
+    codex = CodexProvider(which=lambda _: "/usr/local/bin/codex", runner=codex_runner)
+    client = make_client(fake, deep_claude(claude_reply(REPLY))[0], codex)
+
+    response = client.post("/api/verdicts", json=deep_request(provider="codex"))
+
+    assert response.status_code == 422
+    assert response.json()["error"] == {
+        "code": "deep_review_unsupported",
+        "message": CODEX_DEEP_REFUSAL,
+    }
+    assert fake.requests == []
+    assert codex_runner.argv == []
+
+
+def test_an_unknown_mode_is_a_422_that_doesnt_echo_it() -> None:
+    fake = FakeGitHub()
+    client = make_client(fake, FakeProvider(REPLY))
+
+    response = client.post("/api/verdicts", json=deep_request(mode="turbo-9f2c"))
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert "turbo-9f2c" not in response.text
+    assert fake.requests == []
+
+
+def test_an_agent_that_times_out_marks_every_claim_analysis_failed() -> None:
+    claude, _runner = deep_claude(ProcessTimeoutError())
+    client = make_client(FakeGitHub(), claude, deep_review_timeout_seconds=7.0)
+
+    response = client.post("/api/verdicts", json=deep_request())
+
+    assert response.status_code == 200
+    verdicts = response.json()["verdicts"]
+    assert_every_claim_failed(verdicts)
+    assert {v["mode"] for v in verdicts["verdicts"]} == {"deep"}
+    assert verdicts["notes"][0].startswith("Claude Code couldn't assess the claims")
+    assert left_over_trees() == []
+
+
+def test_a_second_deep_review_while_one_runs_is_a_429_and_isnt_queued() -> None:
+    """Threat T7: no free slot (here, none at all) refuses at once, before GitHub is called."""
+    fake = FakeGitHub()
+    claude, runner = deep_claude(claude_reply(REPLY))
+    client = make_client(fake, claude, deep_review_max_concurrent=0)
+
+    response = client.post("/api/verdicts", json=deep_request())
+
+    assert response.status_code == 429
+    assert response.json()["error"] == {"code": "deep_review_busy", "message": DEEP_REVIEW_BUSY}
+    assert fake.requests == []
+    assert runner.argv == []
+
+
+def test_startup_removes_working_copies_a_hard_kill_left_behind() -> None:
+    """Threat T6: a runner killed mid-review leaves its copy; the next start removes it."""
+    stale = worktrees() / "deep-00112233445566ff"
+    stale.mkdir(parents=True)
+    (stale / "left.txt").write_text("left behind", encoding="utf-8")
+    old = time.time() - 10 * 3600
+    os.utime(stale, (old, old))
+    kept = worktrees() / "not-a-working-copy"
+    kept.mkdir()
+
+    make_client(FakeGitHub(), FakeProvider(REPLY))
+
+    assert left_over_trees() == ["not-a-working-copy"]
+
+
+def test_startup_removes_even_a_fresh_working_copy() -> None:
+    """Audit F4: nothing is running before startup, so a copy left a minute ago goes too."""
+    fresh = worktrees() / "deep-00112233445566aa"
+    fresh.mkdir(parents=True)
+
+    make_client(FakeGitHub(), FakeProvider(REPLY))
+
+    assert left_over_trees() == []

@@ -51,8 +51,18 @@ def make_reader(root: Path, files: Mapping[str, bytes]) -> CheckoutReader:
     return CheckoutReader(publish(root, FakeArchiveSource(files), TARGET))
 
 
+class EveryLine:
+    """Shows every line, so these properties test the other rules, not what was shown."""
+
+    def is_shown(self, path: str, line: int) -> bool:
+        return True
+
+
+EVERY_LINE = EveryLine()
+
+
 def make_checker(
-    reader: CheckoutReader, shown: ShownLines | None = None
+    reader: CheckoutReader, shown: ShownLines | None = EVERY_LINE
 ) -> CheckoutCitationChecker:
     index = shown_for(snapshot(head=CommitRef(ref="feature", sha=HEAD)))
     return CheckoutCitationChecker(reader, HEAD, shown, index=index)
@@ -254,7 +264,7 @@ class ShownOnly:
         return path == PATH and line in self._lines
 
 
-def test_shown_lines_limit_what_can_be_cited_and_none_lifts_the_limit(
+def test_shown_lines_limit_what_can_be_cited_and_none_lifts_the_limit_for_a_quote(
     reader: CheckoutReader,
 ) -> None:
     shown = make_checker(reader, ShownOnly(1, 2))
@@ -263,7 +273,9 @@ def test_shown_lines_limit_what_can_be_cited_and_none_lifts_the_limit(
     assert shown.check_code(cite(1, 2)) is not None
     assert shown.check_code(cite(2, 3)) is None
     assert shown.drop_reasons() == {"not_shown": 1}
-    assert unlimited.check_code(cite(2, 3)) is not None
+    assert unlimited.check_code(cite(2, 3, quote="third line of auth")) is not None
+    assert unlimited.check_code(cite(2, 3)) is None
+    assert unlimited.drop_reasons() == {"quote_required": 1}
 
 
 CLAIM = Claim(id="c1", quote="Checks admins.", statement="Only admins pass.", kind="security")

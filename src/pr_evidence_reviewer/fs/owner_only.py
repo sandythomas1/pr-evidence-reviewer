@@ -10,6 +10,10 @@ Write (`write_owner_only`):
    holding the file) is retried a few times; on POSIX the folder is fsynced afterwards.
 4. On any failure the temp file is removed and the error re-raised.
 
+Create (`create_new_owner_only`): a throwaway file that must not exist yet (deep review's working
+copy). The same owner-only create and confirmation as above, then the bytes, with no fsync and no
+replace. A taken name, or a link at it, raises `FileExistsError` and is never followed.
+
 Read (`read_owner_only`):
 1. The parent folder must not be a link, and on POSIX must be the user's and not writable by others
    (checked once a file is there: a missing file in a wider folder still reads as None).
@@ -24,6 +28,7 @@ A refusal raises `UnsafeFileError` with a fixed `reason` and nothing else: no pa
 """
 
 import contextlib
+import errno
 import os
 import secrets
 import stat
@@ -119,6 +124,44 @@ def write_owner_only(
         raise
     if sys.platform != "win32":
         _fsync_dir(path.parent)
+
+
+def make_owner_only_dir(path: Path) -> None:
+    """Create the folder `path` exclusively, owner-only from birth: 0700 on POSIX, and on Windows a
+    protected descriptor whose one ACE, the user's, is inherited by what's made inside. Raises
+    `FileExistsError` when the name is taken."""
+    if sys.platform == "win32":
+        windows_acl.create_owner_only_dir(path)
+    else:
+        os.mkdir(path, 0o700)
+
+
+def create_new_owner_only(path: Path, data: bytes) -> None:
+    """Create `path` exclusively, owner-only from birth, and write `data`. Raises `FileExistsError`
+    when the name is taken (a link included) and `PermissionsNotKeptError` before any byte is written
+    when the volume drops the permissions. A partial file is removed on any failure."""
+    fd = _create_new(path)
+    try:
+        try:
+            _confirm_owner_only(fd)
+            _write_all(fd, data)
+        finally:
+            os.close(fd)
+    except BaseException:
+        _remove_quietly(path)
+        raise
+
+
+def _create_new(path: Path) -> int:
+    """`_create_owner_only`, with a taken name always reported as `FileExistsError`. On Windows,
+    CREATE_NEW over an existing folder or junction fails with access denied instead."""
+    try:
+        return _create_owner_only(path)
+    except PermissionError:
+        if not os.path.lexists(path):
+            raise
+    # Raised outside the except block, so the OS error isn't chained.
+    raise FileExistsError(errno.EEXIST, "the name is taken")
 
 
 def read_owner_only(path: Path, max_bytes: int) -> bytes | None:
