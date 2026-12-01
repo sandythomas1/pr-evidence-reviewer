@@ -35,3 +35,11 @@ def test_building_settings_creates_no_directories(tmp_path: Path) -> None:
     Settings(cache_dir=tmp_path / "cache", data_dir=tmp_path / "data")
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_ollama_defaults_to_this_machine_with_no_model_and_no_remote() -> None:
+    settings = Settings()
+
+    assert settings.ollama_url == "http://127.0.0.1:11434"
+    assert settings.ollama_model is None
+    assert settings.ollama_allow_remote is False

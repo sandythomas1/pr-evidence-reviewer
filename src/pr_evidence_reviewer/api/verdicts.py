@@ -21,7 +21,7 @@ from pr_evidence_reviewer.domain.pull_request import (
 from pr_evidence_reviewer.domain.verdicts import VerdictSet
 from pr_evidence_reviewer.errors import ClaimsOutOfDateError
 from pr_evidence_reviewer.llm.base import LLMProvider
-from pr_evidence_reviewer.llm.selection import select_provider
+from pr_evidence_reviewer.llm.selection import resolve_provider
 from pr_evidence_reviewer.review.claim_extraction import (
     MAX_CLAIMS,
     MAX_DESCRIPTION_CHARS,
@@ -84,7 +84,7 @@ async def assess_claims(
     ref = parse_pull_request_url(body.pr_url)
     # Same rules as /api/claims, and resolved before calling GitHub so a bad choice fails fast.
     providers: list[LLMProvider] = request.app.state.providers
-    provider = select_provider(providers, body.provider)
+    provider = await resolve_provider(providers, body.provider)
     snapshot = await source.fetch_snapshot(ref)
     ensure_grounded(body.claims, snapshot)
     review = StandardReview(provider, request.app.state.checkouts, request.app.state.packets)

@@ -166,3 +166,91 @@ def test_cache_clear_refuses_a_linked_cache_folder(
 
     assert "link" in capsys.readouterr().err
     assert (elsewhere / "checkouts").exists()
+
+
+def test_ollama_flags_reach_the_settings() -> None:
+    server = RecordingServer()
+
+    exit_code = main(
+        ["serve", "--ollama-url", "http://localhost:11500", "--ollama-model", "llama3.1:8b"],
+        server=server,
+    )
+
+    assert exit_code == 0
+    assert server.settings == Settings(
+        ollama_url="http://localhost:11500", ollama_model="llama3.1:8b"
+    )
+
+
+def test_ollama_on_another_machine_stops_startup_without_printing_the_url(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = RecordingServer()
+
+    exit_code = main(["serve", "--ollama-url", "http://192.168.1.20:11434"], server=server)
+
+    assert exit_code == 2
+    assert server.events == []
+    err = capsys.readouterr().err
+    assert err.startswith("Can't start: The Ollama URL points at another machine")
+    assert "--ollama-allow-remote" in err
+    assert "192.168.1.20" not in err
+
+
+def test_ollama_on_another_machine_starts_with_the_opt_in_and_a_warning(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = RecordingServer()
+
+    exit_code = main(
+        ["serve", "--ollama-url", "http://192.168.1.20:11434", "--ollama-allow-remote"],
+        server=server,
+    )
+
+    assert exit_code == 0
+    assert server.settings is not None
+    assert server.settings.ollama_allow_remote is True
+    err = capsys.readouterr().err
+    assert "Warning: Ollama at 192.168.1.20 is on another machine" in err
+    assert "unencrypted" in err
+    assert "Prefer https" in err
+
+
+def test_a_remote_ollama_over_https_isnt_called_unencrypted(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    main(
+        ["serve", "--ollama-url", "https://gpu.example:11434", "--ollama-allow-remote"],
+        server=RecordingServer(),
+    )
+
+    err = capsys.readouterr().err
+    assert "Warning: Ollama at gpu.example is on another machine" in err
+    assert "unencrypted" not in err
+
+
+def test_ollama_on_this_machine_prints_no_ollama_warning(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    main(["serve", "--ollama-url", "http://[::1]:11434"], server=RecordingServer())
+
+    assert "Ollama" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        pytest.param(["--ollama-url", "ftp://127.0.0.1:11434"], id="bad-scheme"),
+        pytest.param(["--ollama-url", "http://127.0.0.1:11434/api?x=1"], id="query"),
+        pytest.param(["--ollama-model", "llama 3"], id="bad-model"),
+    ],
+)
+def test_bad_ollama_settings_stop_startup(
+    flags: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = RecordingServer()
+
+    assert main(["serve", *flags], server=server) == 2
+
+    assert server.events == []
+    assert capsys.readouterr().err.startswith("Can't start: The Ollama ")

@@ -52,7 +52,12 @@ class LLMProvider(Protocol):
     id: str
     name: str
 
-    def status(self) -> ProviderStatus: ...
+    def status(self) -> ProviderStatus:
+        """Whether this provider can take a request now, and why not.
+
+        May do bounded blocking I/O. Async code calls it through `resolve_provider` or a thread.
+        """
+        ...
 
     async def complete_structured[T: BaseModel](
         self, request: StructuredRequest[T]

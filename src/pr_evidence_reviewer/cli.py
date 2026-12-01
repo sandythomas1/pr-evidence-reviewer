@@ -10,16 +10,22 @@ import uvicorn
 from pr_evidence_reviewer import __version__
 from pr_evidence_reviewer.api.app import create_app
 from pr_evidence_reviewer.checkout.cache import CheckoutCache, ClearResult
-from pr_evidence_reviewer.config import DEFAULT_HOST, DEFAULT_PORT, Settings
+from pr_evidence_reviewer.config import DEFAULT_HOST, DEFAULT_OLLAMA_URL, DEFAULT_PORT, Settings
 from pr_evidence_reviewer.errors import CheckoutUnavailableError
 from pr_evidence_reviewer.github.archive import GitHubArchiveSource
 from pr_evidence_reviewer.github.token import GhCliTokenProvider
+from pr_evidence_reviewer.llm.ollama import OllamaSettingsError, ollama_endpoint
 from pr_evidence_reviewer.observability.logging import configure_logging
 
 NON_LOOPBACK_WARNING = (
     "Warning: binding to {host} makes the reviewer reachable from other machines. "
     "It reads GitHub with your gh sign-in, so keep it on 127.0.0.1 unless you know you need this."
 )
+OLLAMA_REMOTE_WARNING = (
+    "Warning: Ollama at {host} is on another machine, so reviews will send the pull request's code "
+    "there{how}. Prefer https."
+)
+UNENCRYPTED = " unencrypted"
 
 Server = Callable[[Settings], None]
 
@@ -40,6 +46,22 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument(
         "--port", type=_port, default=DEFAULT_PORT, help=f"Port (default {DEFAULT_PORT})."
+    )
+    serve.add_argument(
+        "--ollama-url",
+        default=DEFAULT_OLLAMA_URL,
+        help=f"Where Ollama listens (default {DEFAULT_OLLAMA_URL}). Only this computer, unless "
+        "--ollama-allow-remote is given.",
+    )
+    serve.add_argument(
+        "--ollama-model",
+        default=None,
+        help="The Ollama model to review with, such as llama3.1:8b (see `ollama list`).",
+    )
+    serve.add_argument(
+        "--ollama-allow-remote",
+        action="store_true",
+        help="Allow an Ollama URL on another machine. Reviews send the pull request's code there.",
     )
 
     cache = commands.add_parser("cache", help="Manage the reviewer's saved copies of repositories.")
@@ -69,7 +91,15 @@ def main(
     base = base_settings or Settings()
     if args.command == "cache":
         return _clear_cache(base, include_packets=args.packets)
-    return _serve(dataclasses.replace(base, host=args.host, port=args.port), server)
+    settings = dataclasses.replace(
+        base,
+        host=args.host,
+        port=args.port,
+        ollama_url=args.ollama_url,
+        ollama_model=args.ollama_model,
+        ollama_allow_remote=args.ollama_allow_remote,
+    )
+    return _serve(settings, server)
 
 
 def _clear_cache(settings: Settings, *, include_packets: bool) -> int:
@@ -118,6 +148,19 @@ def _size(count: int) -> str:
 
 
 def _serve(settings: Settings, server: Server) -> int:
+    # Checked before anything starts. The message is fixed, so it never prints the URL.
+    try:
+        ollama = ollama_endpoint(
+            settings.ollama_url,
+            settings.ollama_model,
+            allow_remote=settings.ollama_allow_remote,
+        )
+    except OllamaSettingsError as error:
+        print(f"Can't start: {error}", file=sys.stderr)
+        return 2
+    if ollama.remote:
+        how = "" if ollama.encrypted else UNENCRYPTED
+        print(OLLAMA_REMOTE_WARNING.format(host=ollama.host, how=how), file=sys.stderr)
     if not settings.is_loopback:
         print(NON_LOOPBACK_WARNING.format(host=settings.host), file=sys.stderr)
     print(
