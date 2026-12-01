@@ -32,7 +32,14 @@ Server = Callable[[Settings], None]
 
 def _run_uvicorn(settings: Settings) -> None:
     # log_config=None: uvicorn keeps its loggers unconfigured, so they reach our JSON handler.
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_config=None)
+    # proxy_headers=False: X-Forwarded-For can't rewrite the peer the settings guards check.
+    uvicorn.run(
+        create_app(settings),
+        host=settings.host,
+        port=settings.port,
+        log_config=None,
+        proxy_headers=False,
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
