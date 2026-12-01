@@ -14,8 +14,9 @@ untrusted. On top of `normalize_repo_path` (no `..`, absolute paths, backslashes
 - *darwin and win32:* names that differ only by case or Unicode normalisation would land on the same
   file. The first spelling in manifest order (sorted) wins.
 - *POSIX:* paths over the OS limit (4095 bytes on Linux, 1023 elsewhere).
-- *Everywhere:* agent configuration (`.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`). Settings
-  can hold hooks that run code, and CLAUDE.md is loaded as instructions.
+- *Everywhere:* agent configuration (`.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`,
+  `AGENTS.md`). Settings can hold hooks that run code, and CLAUDE.md and AGENTS.md are read as
+  instructions.
 
 A skipped file is listed in the review, never fatal. Only lossy skips (`INCOMPLETE_SKIPS`) mark the
 evidence incomplete; policy skips (agent configs, programs) don't.
@@ -106,7 +107,7 @@ _WIN32_NTLM_LEAK_EXTENSIONS = frozenset(
 _WIN32_NTLM_LEAK_FILES = frozenset({"desktop.ini"})
 _MAX_EXTENSION_CHARS = 16
 _AGENT_CONFIG_DIRS = frozenset({".claude"})
-_AGENT_CONFIG_FILES = frozenset({"claude.md", "claude.local.md", ".mcp.json"})
+_AGENT_CONFIG_FILES = frozenset({"claude.md", "claude.local.md", ".mcp.json", "agents.md"})
 _CASE_INSENSITIVE_PLATFORMS = frozenset({"win32", "darwin"})
 
 

@@ -5,7 +5,8 @@ wrapped packet on stdin and explores a private working copy of the head commit's
 read-only tools (`checkout/working_tree.py`). Its reply goes through the same citation check, with
 one rule relaxed: a code citation may point at lines the packet didn't show, as long as it quotes
 them (threat T2). The lines are read from the verified checkout, never the working copy, so an agent
-that edits a file can't cite its own edit.
+that edits a file can't cite its own edit, and a file left out of the working copy can't be cited
+beyond the lines the packet showed.
 
 The review never fails: a provider, checkout or working-copy failure marks every claim analysis
 failed with one note, and the working copy is removed on every exit path. Every verdict is
@@ -218,7 +219,8 @@ class DeepReview:
                 explored.result.output, str(explored.root), keep=shown.displayed_paths.keys()
             ),
         )
-        verdicts = await self._check(claims, sent, result, packet, reader, shown)
+        never_given = [path for path, _reason in explored.report.skipped]
+        verdicts = await self._check(claims, sent, result, packet, reader, shown, never_given)
         verdicts = with_working_copy_gap(verdicts, explored.report)
         if saved:
             return verdicts
@@ -263,9 +265,13 @@ class DeepReview:
         packet: EvidencePacket,
         reader: CheckoutReader,
         shown: ShownIndex,
+        never_given: Collection[str],
     ) -> VerdictSet:
-        """Citations against the verified checkout, with no limit to the lines the packet showed."""
-        checker = CheckoutCitationChecker(reader, packet.snapshot.head_sha, None, index=shown)
+        """Citations against the verified checkout, with no limit to the lines the packet showed,
+        except in files the agent was never given."""
+        checker = CheckoutCitationChecker(
+            reader, packet.snapshot.head_sha, None, index=shown, not_in_working_copy=never_given
+        )
         try:
             return await asyncio.to_thread(verdict_set, claims, sent, result, packet, checker)
         except READ_ERRORS as error:

@@ -1,7 +1,8 @@
 """Step 05a: split the PR title and description into checkable claims, keeping the author's words.
 
 The PR text is untrusted. It goes to the model inside boundary markers that carry a random value the
-author can't predict, so the text can't close the block early. Every quote the model returns must
+author can't predict, drawn again if the text already holds it, so the text can't close the block
+early. Every quote the model returns must
 appear in the PR text. Claims that fail this check are dropped and counted, never repaired.
 """
 
@@ -12,6 +13,7 @@ from collections.abc import Callable
 
 from pr_evidence_reviewer.domain.claims import Claim, ClaimSet, ExtractedClaim, ExtractionOutput
 from pr_evidence_reviewer.llm.base import LLMProvider, StructuredRequest
+from pr_evidence_reviewer.review.boundary import fresh_boundary
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +72,9 @@ class ClaimExtractor:
         result = await self._provider.complete_structured(
             StructuredRequest(
                 system_prompt=SYSTEM_PROMPT,
-                user_content=wrap_untrusted(title, body, self._new_boundary()),
+                user_content=wrap_untrusted(
+                    title, body, fresh_boundary(self._new_boundary, title, body)
+                ),
                 output_type=ExtractionOutput,
             )
         )

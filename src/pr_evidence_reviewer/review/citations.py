@@ -4,7 +4,9 @@ A diff citation must name a changed file and a line range whose every line was s
 side of that file's diff. A check citation must name a CI check reported for the head commit. A code
 citation must point at lines of a text file in the checkout at the head commit (threat T7). In a deep
 review a code citation to lines the evidence didn't show must quote them (deep threat T2), so a guessed
-line number with no quote can't back a verdict. Anything else is dropped, and each checker counts its drops by reason for the logs.
+line number with no quote can't back a verdict, and a file left out of the agent's working copy can't
+be cited beyond the lines the evidence showed. Anything else is dropped, and each checker counts its
+drops by reason for the logs.
 
 A check that checks out isn't always decisive: only a finished check that passed can support a claim,
 and only a finished check that failed can contradict one. See check_outcome.
@@ -12,6 +14,7 @@ and only a finished check that failed can contradict one. See check_outcome.
 
 import re
 from collections import Counter
+from collections.abc import Collection
 from typing import Literal, Protocol
 
 from pr_evidence_reviewer.checkout.reader import CheckoutReader, UnsafePathError
@@ -39,6 +42,7 @@ DropReason = Literal[
     "missing_at_head",
     "unknown_check",
     "no_checkout",
+    "not_in_working_copy",
 ]
 
 # Check run conclusions and commit status states that mean the check ran and found a problem.
@@ -132,8 +136,10 @@ class CheckoutCitationChecker(_DropCounter):
 
     `shown` is what the rendered evidence showed the model; deep review passes None because its
     agent may read any file. Then a citation to lines `index` didn't show needs a quote of at least
-    `MIN_QUOTE_CHARS` that matches them (deep threat T2). A blob that vanished from the cache raises `CheckoutReadError`, which
-    the review handles by falling back to the diff.
+    `MIN_QUOTE_CHARS` that matches them (deep threat T2). `not_in_working_copy` lists the files the
+    agent was never given; their unshown lines can't be cited at all, since a matching quote of them
+    can only have come from the PR text. A blob that vanished from the cache raises
+    `CheckoutReadError`, which the review handles by falling back to the diff.
     """
 
     def __init__(
@@ -143,6 +149,7 @@ class CheckoutCitationChecker(_DropCounter):
         shown: ShownLines | None,
         *,
         index: ShownIndex,
+        not_in_working_copy: Collection[str] = (),
     ) -> None:
         if not _HEAD_SHA.fullmatch(head_sha) or head_sha != reader.head_sha:
             raise ValueError("The checkout isn't at the head commit being reviewed.")
@@ -152,6 +159,7 @@ class CheckoutCitationChecker(_DropCounter):
         self._shown = shown
         self._index = index
         self._skipped = frozenset(skip.path for skip in reader.skipped())
+        self._not_in_working_copy = frozenset(not_in_working_copy)
 
     def check_diff(self, proposed: ProposedDiffCitation) -> DiffCitation | None:
         """Shown in the diff, as before, and also present in the head file of the checkout.
@@ -201,6 +209,8 @@ class CheckoutCitationChecker(_DropCounter):
         if not self._all_shown(entry.path, start, end):
             if self._shown is not None:
                 return "not_shown", None
+            if entry.path in self._not_in_working_copy:
+                return "not_in_working_copy", None
             if len(normalise_quote(proposed.quote)) < MIN_QUOTE_CHARS:
                 return "quote_required", None
         if not _quote_matches(proposed.quote, lines[start - 1 : end]):
