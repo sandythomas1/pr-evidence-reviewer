@@ -14,6 +14,7 @@ status is checked and before GitHub is called, never quietly run as a standard r
 import asyncio
 from collections.abc import Sequence
 
+from pr_evidence_reviewer.config import Settings
 from pr_evidence_reviewer.errors import (
     DeepReviewUnsupportedError,
     ProviderUnavailableError,
@@ -21,7 +22,11 @@ from pr_evidence_reviewer.errors import (
 )
 from pr_evidence_reviewer.llm.base import AgentExplorer, LLMProvider
 from pr_evidence_reviewer.llm.claude_code import PROVIDER_ID as CLAUDE_CODE_ID
+from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
 from pr_evidence_reviewer.llm.codex import PROVIDER_ID as CODEX_ID
+from pr_evidence_reviewer.llm.codex import CodexProvider
+from pr_evidence_reviewer.llm.gemini import GeminiCliProvider
+from pr_evidence_reviewer.llm.ollama import OllamaProvider
 
 # The providers whose read-only exploration has been reviewed. Codex is left out on purpose: it
 # can only read files through its shell (ADR 0006).
@@ -32,6 +37,21 @@ CODEX_DEEP_REFUSAL = (
     f"run the pull request's code. {_DEEP_HINT}"
 )
 NO_DEEP_PROVIDER = "No model provider here offers deep review. Run a standard review instead."
+
+
+def default_providers(settings: Settings) -> list[LLMProvider]:
+    """The signed-in CLI providers first, then the local model, which is opt-in (needs a model).
+    The app and `prev eval` both build their providers here."""
+    return [
+        ClaudeCodeProvider(),
+        CodexProvider(),
+        GeminiCliProvider(),
+        OllamaProvider(
+            base_url=settings.ollama_url,
+            model=settings.ollama_model,
+            allow_remote=settings.ollama_allow_remote,
+        ),
+    ]
 
 
 def select_provider(

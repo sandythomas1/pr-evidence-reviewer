@@ -12,9 +12,13 @@ from pr_evidence_reviewer.api.app import create_app
 from pr_evidence_reviewer.checkout.cache import CheckoutCache, ClearResult
 from pr_evidence_reviewer.config import DEFAULT_HOST, DEFAULT_OLLAMA_URL, DEFAULT_PORT, Settings
 from pr_evidence_reviewer.errors import CheckoutUnavailableError
+from pr_evidence_reviewer.evaluation.command import EvalOptions, run_eval_command
+from pr_evidence_reviewer.evaluation.runner import EvalEnvironment
 from pr_evidence_reviewer.github.archive import GitHubArchiveSource
+from pr_evidence_reviewer.github.client import GitHubClient
 from pr_evidence_reviewer.github.token import GhCliTokenProvider
 from pr_evidence_reviewer.llm.ollama import OllamaSettingsError, ollama_endpoint
+from pr_evidence_reviewer.llm.selection import default_providers
 from pr_evidence_reviewer.observability.logging import configure_logging
 
 NON_LOOPBACK_WARNING = (
@@ -28,6 +32,14 @@ OLLAMA_REMOTE_WARNING = (
 UNENCRYPTED = " unencrypted"
 
 Server = Callable[[Settings], None]
+EvalEnvironmentFactory = Callable[[Settings], EvalEnvironment]
+
+EVAL_DESCRIPTION = (
+    "Run the reviewer over labeled pull requests and write a metrics report (Markdown and JSON). "
+    "Each case's labeled claims are checked at its labeled head commit; claims aren't extracted "
+    "again. Public results go to evals/public/results/. Results from evals/private/ or any other "
+    "folder go to evals/private/results/ and stay there."
+)
 
 
 def _run_uvicorn(settings: Settings) -> None:
@@ -77,7 +89,74 @@ def _build_parser() -> argparse.ArgumentParser:
         "clear", help="Delete every saved repository copy (they are downloaded again when needed)."
     )
     clear.add_argument("--packets", action="store_true", help="Also delete saved evidence packets.")
+
+    _add_eval_parser(commands)
     return parser
+
+
+def _add_eval_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    evaluate = commands.add_parser(
+        "eval",
+        help="Measure the reviewer against labeled pull requests.",
+        description=EVAL_DESCRIPTION,
+    )
+    evaluate.add_argument(
+        "--cases",
+        default="public",
+        metavar="public|private|DIR",
+        help="The case set: evals/public, evals/private, or a folder holding cases/ and "
+        "split.json. Any folder other than evals/public counts as private (default public).",
+    )
+    evaluate.add_argument(
+        "--split",
+        choices=("tuning", "heldout"),
+        default="tuning",
+        help="Which cases to run. Held-out cases run only when asked for (default tuning).",
+    )
+    evaluate.add_argument(
+        "--mode",
+        choices=("standard", "deep", "both"),
+        default="standard",
+        help="The review to measure. both runs standard and deep review on the same cases and "
+        "reports them side by side (default standard).",
+    )
+    evaluate.add_argument(
+        "--provider",
+        default=None,
+        metavar="ID",
+        help="The model provider: claude_code, codex, gemini or ollama. Default: the first one "
+        "that's ready (with --mode both, the first that offers deep review).",
+    )
+    evaluate.add_argument(
+        "--include-unreviewed",
+        action="store_true",
+        help="Also score cases whose labels aren't owner reviewed yet. The report then says "
+        "its labels are provisional.",
+    )
+    evaluate.add_argument(
+        "--allow-provider-history",
+        action="store_true",
+        help="Let a private run use a provider that keeps its own session history outside "
+        "evals/private/ (the Gemini CLI keeps every session in your home folder). Without it, "
+        "private runs refuse --provider gemini and skip Gemini when choosing automatically.",
+    )
+    evaluate.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=None,
+        metavar="N",
+        help="Run at most N cases, in case id order.",
+    )
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a whole number") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
 
 
 def _port(value: str) -> int:
@@ -91,6 +170,7 @@ def main(
     argv: Sequence[str] | None = None,
     server: Server = _run_uvicorn,
     base_settings: Settings | None = None,
+    eval_environment: EvalEnvironmentFactory | None = None,
 ) -> int:
     # First, so every command and any early failure is logged through the redacting handler.
     configure_logging()
@@ -98,6 +178,20 @@ def main(
     base = base_settings or Settings()
     if args.command == "cache":
         return _clear_cache(base, include_packets=args.packets)
+    if args.command == "eval":
+        return run_eval_command(
+            EvalOptions(
+                cases=args.cases,
+                split=args.split,
+                mode=args.mode,
+                provider=args.provider,
+                include_unreviewed=args.include_unreviewed,
+                limit=args.limit,
+                allow_provider_history=args.allow_provider_history,
+            ),
+            base,
+            eval_environment or _default_eval_environment,
+        )
     settings = dataclasses.replace(
         base,
         host=args.host,
@@ -107,6 +201,15 @@ def main(
         ollama_allow_remote=args.ollama_allow_remote,
     )
     return _serve(settings, server)
+
+
+def _default_eval_environment(settings: Settings) -> EvalEnvironment:
+    """GitHub through the gh sign-in, read when needed, and the same providers as the app."""
+    return EvalEnvironment(
+        snapshot_source=GitHubClient(GhCliTokenProvider()),
+        providers=default_providers(settings),
+        archive_source=GitHubArchiveSource(GhCliTokenProvider()),
+    )
 
 
 def _clear_cache(settings: Settings, *, include_packets: bool) -> int:

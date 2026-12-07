@@ -34,6 +34,11 @@ def _default_web_dist() -> Path:
     return Path(__file__).resolve().parents[2] / "web" / "dist"
 
 
+def _default_evals_dir() -> Path:
+    """Labeled eval cases in a source checkout: <repo>/evals (`prev eval` is a checkout command)."""
+    return Path(__file__).resolve().parents[2] / "evals"
+
+
 def _default_cache_dir() -> Path:
     """Evictable per-user state: repository checkouts."""
     return Path(platformdirs.user_cache_dir(APP_NAME, appauthor=False))
@@ -51,6 +56,7 @@ class Settings:
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
     web_dist: Path = field(default_factory=_default_web_dist)
+    evals_dir: Path = field(default_factory=_default_evals_dir)
     cache_dir: Path = field(default_factory=_default_cache_dir)
     data_dir: Path = field(default_factory=_default_data_dir)
     checkout_cache_max_bytes: int = DEFAULT_CHECKOUT_CACHE_MAX_BYTES
