@@ -311,3 +311,193 @@ td code {
   color: var(--accent);
   overflow-wrap: anywhere;
 }
+
+button.secondary {
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid var(--accent);
+}
+
+button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.progress {
+  margin-top: 2rem;
+}
+
+.progress h2 {
+  margin: 0;
+}
+
+.progress .hint {
+  margin: 0.25rem 0 0.5rem;
+}
+
+.steps {
+  margin: 0 0 1rem;
+  padding-left: 1.5rem;
+}
+
+.steps li {
+  padding: 0.2rem 0;
+}
+
+.step-icon {
+  display: inline-block;
+  width: 1.25rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.step-done .step-icon {
+  color: var(--pass);
+}
+
+.step-failed .step-icon {
+  color: var(--fail);
+}
+
+.step-running .step-icon {
+  color: var(--pending);
+}
+
+.step-pending,
+.step-skipped {
+  color: var(--muted);
+}
+
+.step-name {
+  font-weight: 600;
+}
+
+.step-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.outcome {
+  margin-bottom: 1rem;
+  font-weight: 600;
+}
+
+.report-summary {
+  margin-top: 2rem;
+}
+
+.report-summary h3 {
+  margin: 1rem 0 0.25rem;
+}
+
+.verdict-counts {
+  font-weight: 600;
+}
+
+.you-decide {
+  margin: 1rem 0;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 4px;
+}
+
+.you-decide h3 {
+  margin-top: 0.25rem;
+}
+
+.you-decide p {
+  margin: 0.25rem 0;
+}
+
+.inspected {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0.5rem 0;
+}
+
+.inspected dt {
+  font-weight: 600;
+}
+
+.inspected dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.report-summary h2 {
+  margin: 0 0 0.5rem;
+}
+
+.page-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0 1.5rem;
+}
+
+/* The current page reads as selected in shape and colour, and to a screen reader by aria-current. */
+.page-nav button:not([aria-current="page"]) {
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid var(--accent);
+}
+
+.history-announcement {
+  color: var(--muted);
+}
+
+.history-announcement:empty {
+  margin: 0;
+}
+
+.history-list {
+  margin: 1rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history-list li + li {
+  margin-top: 0.5rem;
+}
+
+.history-item {
+  width: 100%;
+  padding: 0.75rem 1rem;
+  font-weight: 400;
+  text-align: left;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+.history-item:hover {
+  border-color: var(--accent);
+}
+
+.history-item-title {
+  font-weight: 600;
+}
+
+.saved-review h2 {
+  margin: 1rem 0 0.25rem;
+}
+
+.saved-review h2 code {
+  font-weight: 400;
+}
+
+.head-status {
+  margin: 0 0 0.75rem;
+}
+
+.saved-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.saved-actions .hint {
+  margin-right: 0.5rem;
+}

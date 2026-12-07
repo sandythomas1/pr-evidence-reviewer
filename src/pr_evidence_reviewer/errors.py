@@ -188,3 +188,34 @@ class ReviewInProgressError(ReviewerError):
     ) -> None:
         super().__init__(message)
         self.job_id = job_id
+
+
+class SavedReviewNotFoundError(ReviewerError):
+    """A saved review id that is unknown, malformed, or whose stored row doesn't validate. All three
+    read the same."""
+
+    code = "saved_review_not_found"
+    http_status = 404
+
+    def __init__(
+        self, message: str = "That saved review wasn't found. It may have been deleted."
+    ) -> None:
+        super().__init__(message)
+
+
+HISTORY_TOO_NEW = (
+    "Saved reviews can't be shown because a newer version of the reviewer saved them. Update the "
+    "reviewer to see them. You can still run new reviews, but they won't be saved until you update."
+)
+HISTORY_UNAVAILABLE = "Saved reviews can't be shown right now. You can still run new reviews, but they won't be saved."
+
+
+class HistoryUnavailableError(ReviewerError):
+    """The review history can't be used (a newer database, an unsafe file, or a database error).
+    New reviews still run; they just aren't saved."""
+
+    code = "history_unavailable"
+    http_status = 503
+
+    def __init__(self, *, too_new: bool = False) -> None:
+        super().__init__(HISTORY_TOO_NEW if too_new else HISTORY_UNAVAILABLE)

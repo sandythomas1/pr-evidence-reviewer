@@ -10,9 +10,11 @@
  * pieces, and planted in the environment the adapter is handed. Transcripts show the working folder as
  * `<working copy>`, never a path, and a canary only by its last four characters.
  *
- * AC4's report label is shown in the real web app (Vite dev server, proxied to the same runner). The
- * page's own POST /api/verdicts gets `mode: "deep"` added on its way to the runner (`route.fetch`),
- * since the UI has no deep-review control yet (D3).
+ * AC4's report label is shown in the real web app: the production build of web/ (built here into the
+ * same temp folder) served by the same runner at its own origin, as `prev serve` serves it. Since #26
+ * the page runs a review as one background job, so its own POST /api/reviews gets `mode: "deep"` put in
+ * on its way to the runner (`route.fetch`), since the UI has no deep-review control yet (D3). (The Vite
+ * dev server can't be used: its proxy keeps the page's Origin, which the review write guard refuses.)
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -125,9 +127,8 @@ test.describe.configure({ mode: "serial" });
 test.describe("deep-review", () => {
   let dir = "";
   let server: ChildProcess | undefined;
-  let vite: ChildProcess | undefined;
   let serverLog = "";
-  let viteURL = "";
+  let pageURL = "";
   let api: APIRequestContext;
   let claims: Claim[] = [];
   let deep: VerdictsResponse;
@@ -199,9 +200,15 @@ test.describe("deep-review", () => {
     canaries.ANTHROPIC_API_KEY = canary("sk", "ant");
     canaries.OPENAI_API_KEY = canary("sk", "proj");
     canaries.GH_TOKEN = canary("gh" + "p");
+    const dist = path.join(dir, "dist");
+    await run(process.execPath, [VITE, "build", "--outDir", dist, "--emptyOutDir"], {
+      cwd: WEB_ROOT,
+      timeout: 120_000,
+    });
     const port = await freePort();
     const baseURL = `http://127.0.0.1:${String(port)}`;
-    server = spawn("uv", ["run", "python", DRIVER, "serve", dir, String(port)], {
+    pageURL = baseURL;
+    server = spawn("uv", ["run", "python", DRIVER, "serve", dir, String(port), dist], {
       cwd: REPO_ROOT,
       env: {
         ...process.env,
@@ -222,17 +229,6 @@ test.describe("deep-review", () => {
       })
       .toBe(200);
 
-    const vitePort = await freePort();
-    viteURL = `http://127.0.0.1:${String(vitePort)}`;
-    vite = spawn(
-      process.execPath,
-      [VITE, "--host", "127.0.0.1", "--port", String(vitePort), "--strictPort"],
-      { cwd: WEB_ROOT, env: { ...process.env, PREV_RUNNER_URL: baseURL }, stdio: "ignore" },
-    );
-    await expect
-      .poll(async () => (await fetch(viteURL).catch(() => null))?.status, { timeout: 30_000 })
-      .toBe(200);
-
     // The real claims call (through the same stand-in), then one deep review every test reads.
     const found = await api.post("/api/claims", {
       data: { pr_url: PR_URL, provider: "claude_code" },
@@ -250,7 +246,6 @@ test.describe("deep-review", () => {
 
   test.afterAll(async () => {
     await api.dispose();
-    await stopProcess(vite);
     await stopProcess(server);
     if (dir) await rm(dir, { recursive: true, force: true });
   });
@@ -471,28 +466,32 @@ test.describe("deep-review", () => {
     // The same reply, checked in standard mode: the outside-the-packet citation isn't accepted.
     expect(standardBody.verdicts.verdicts[1]?.status).toBe("insufficient_evidence");
 
-    await page.goto(viteURL);
+    await page.goto(pageURL);
     await caption(
       page,
       "AC4 · Every verdict says which mode produced it: Deep review or Standard review",
       CAPTION_MS,
     );
-    // The UI has no deep-review control yet (D3): add the mode to the page's own request.
-    await page.route("**/api/verdicts", async (route) => {
+    // The UI has no deep-review control yet (D3): put the mode in the page's own request.
+    await page.route("**/api/reviews", async (route) => {
       const body = route.request().postDataJSON() as Record<string, unknown>;
+      expect(body.mode).toBe("standard");
       const response = await route.fetch({ postData: JSON.stringify({ ...body, mode: "deep" }) });
       await route.fulfill({ response });
     });
-    const deepLabels = await reviewInPage(page);
-    await expect(deepLabels).toHaveText(Array(4).fill("Deep review"));
-    await deepLabels.first().scrollIntoViewIfNeeded();
+    // The summary names the report's mode; a verdict only carries its own label when it differs.
+    const deepPage = await reviewInPage(page);
+    await expect(deepPage.reviewType).toHaveText("Deep review");
+    await expect(deepPage.labels).toHaveCount(0);
+    await deepPage.reviewType.scrollIntoViewIfNeeded();
     await beat(page, 1500);
     if (DEMO) await page.screenshot({ path: path.join(SCREENSHOTS, "ac4-deep-review-label.png") });
 
-    await page.unroute("**/api/verdicts");
-    const standardLabels = await reviewInPage(page);
-    await expect(standardLabels).toHaveText(Array(4).fill("Standard review"));
-    await standardLabels.first().scrollIntoViewIfNeeded();
+    await page.unroute("**/api/reviews");
+    const standardPage = await reviewInPage(page);
+    await expect(standardPage.reviewType).toHaveText("Standard review");
+    await expect(standardPage.labels).toHaveCount(0);
+    await standardPage.reviewType.scrollIntoViewIfNeeded();
     await beat(page, 1500);
     if (DEMO) {
       await page.screenshot({ path: path.join(SCREENSHOTS, "ac4-standard-review-label.png") });
@@ -503,15 +502,22 @@ test.describe("deep-review", () => {
   });
 });
 
-/** Loads the pull request in the real page with Claude Code chosen; returns the verdicts' mode labels. */
+/**
+ * Reviews the pull request in the real page with Claude Code chosen. Returns the summary's
+ * "Review type" value and any per-verdict mode labels.
+ */
 async function reviewInPage(page: Page) {
   await expect(page.getByLabel("Model provider")).toHaveValue("claude_code");
   await page.getByLabel("Pull request link").fill(PR_URL);
-  await page.getByRole("button", { name: "Load pull request" }).click();
+  await page.getByRole("button", { name: "Review pull request" }).click();
   const section = page.locator("section.claims-section");
-  await expect(section.locator(".verdict-badge")).toHaveCount(4);
-  await expect(page.getByRole("button", { name: "Load pull request" })).toBeEnabled();
-  return section.locator(".mode-label");
+  await expect(section.locator(".verdict-badge")).toHaveCount(4, { timeout: 20_000 });
+  await expect(page.getByRole("button", { name: "Review pull request" })).toBeEnabled();
+  const reviewType = page
+    .getByRole("region", { name: "Review summary" })
+    .locator("dt", { hasText: "Review type" })
+    .locator("xpath=following-sibling::dd[1]");
+  return { reviewType, labels: section.locator(".mode-label") };
 }
 
 function escapeRegExp(text: string): string {

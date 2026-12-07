@@ -2,7 +2,7 @@ import type { CheckResult, PullRequestSnapshot } from "../types";
 
 const FAILED = new Set(["failure", "error", "timed_out", "action_required"]);
 
-const shortSha = (sha: string) => sha.slice(0, 7);
+export const shortSha = (sha: string) => sha.slice(0, 7);
 const humanize = (value: string) => value.replaceAll("_", " ");
 
 export function checkOutcome(check: Pick<CheckResult, "status" | "conclusion">): {

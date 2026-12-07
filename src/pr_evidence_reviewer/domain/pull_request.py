@@ -12,6 +12,7 @@ MAX_URL_LENGTH = 2048
 MAX_PR_NUMBER = 10**9
 _OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 _GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
 _EXPECTED_SHAPE = "Paste a link like https://github.com/owner/repo/pull/123."
 
@@ -65,6 +66,20 @@ def split_repo_full_name(full_name: object) -> tuple[str, str] | None:
     if not slash or not _OWNER.match(owner) or not _REPO.match(repo) or repo in {".", ".."}:
         return None
     return owner, repo
+
+
+def is_valid_pull_request_ref(ref: PullRequestRef) -> bool:
+    """The ref passes the same owner, repo and number rules as a pasted pull request link. For refs
+    read back from storage (review history), which must not steer a GitHub request elsewhere."""
+    return (
+        split_repo_full_name(f"{ref.owner}/{ref.repo}") is not None
+        and 0 < ref.number < MAX_PR_NUMBER
+    )
+
+
+def is_commit_sha(value: str) -> bool:
+    """A full, lowercase 40-hex commit id, as GitHub reports one."""
+    return _COMMIT_SHA.match(value) is not None
 
 
 class CommitRef(BaseModel, frozen=True):

@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { HEAD_SHA, makeCodeCitation, makeVerdictSet } from "../test/fixtures";
 import type { ClaimVerdict, DiffCitation } from "../types";
-import { ClaimVerdictView, StatusBadge, citationUrl } from "./VerdictView";
+import { ClaimVerdictView, StatusBadge, citationUrl, tallyCounts } from "./VerdictView";
 
 const REPO = { owner: "octo-org", repo: "widgets", number: 42 };
 const cite = (path: string, start: number, end = start): DiffCitation => ({
@@ -128,11 +128,48 @@ describe("ClaimVerdictView", () => {
   it("leaves out empty sections and shows the notes", () => {
     const [, second] = makeVerdictSet().verdicts;
     if (!second) throw new Error("expected a verdict");
-    render(<ClaimVerdictView verdict={second} repo={REPO} headSha={HEAD_SHA} />);
+    const verdict = { ...second, notes: ["The tests check failed at this commit."] };
+    render(<ClaimVerdictView verdict={verdict} repo={REPO} headSha={HEAD_SHA} />);
 
     expect(screen.getByText("Insufficient evidence")).toBeInTheDocument();
-    expect(screen.getByText(/1 citation was left out/)).toBeInTheDocument();
+    expect(screen.getByText("The tests check failed at this commit.")).toBeInTheDocument();
     expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+  });
+
+  it("says how many citations were left out, once, in place of the runner's note", () => {
+    const [, second] = makeVerdictSet().verdicts;
+    if (!second) throw new Error("expected a verdict");
+    render(<ClaimVerdictView verdict={second} repo={REPO} headSha={HEAD_SHA} />);
+
+    expect(
+      screen.getByText(
+        "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit.",
+      ),
+    ).toBeInTheDocument();
+    // The runner's own note ("…, so it isn't listed as evidence.") isn't repeated.
+    expect(screen.queryByText(/isn't listed as evidence/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/left out/)).toHaveLength(1);
+  });
+
+  it("counts several left-out citations in the plural", () => {
+    const verdict = firstVerdict({ dropped_citations: 2, notes: [] });
+    render(<ClaimVerdictView verdict={verdict} repo={REPO} headSha={HEAD_SHA} />);
+
+    expect(
+      screen.getByText(
+        "2 citations were left out because they couldn't be confirmed against the code or CI checks at this commit.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing about left-out citations when there were none, and keeps every note", () => {
+    const note = "3 citations were left out because they were stale.";
+    render(
+      <ClaimVerdictView verdict={firstVerdict({ notes: [note] })} repo={REPO} headSha={HEAD_SHA} />,
+    );
+
+    expect(screen.getByText(note)).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't be confirmed/)).not.toBeInTheDocument();
   });
 
   it("shows a status it doesn't know as analysis failed instead of crashing", () => {
@@ -174,6 +211,32 @@ describe("review mode label", () => {
     ).toBeTruthy();
   });
 
+  it("leaves out the label when the verdict is in the report's own mode", () => {
+    const { container } = render(
+      <ClaimVerdictView
+        verdict={firstVerdict({ mode: "standard" })}
+        repo={REPO}
+        headSha={HEAD_SHA}
+        reportMode="standard"
+      />,
+    );
+
+    expect(container.querySelector(".mode-label")).toBeNull();
+  });
+
+  it("labels a verdict whose mode differs from the report's", () => {
+    render(
+      <ClaimVerdictView
+        verdict={firstVerdict({ mode: "deep" })}
+        repo={REPO}
+        headSha={HEAD_SHA}
+        reportMode="standard"
+      />,
+    );
+
+    expect(screen.getByText("Deep review")).toHaveClass("mode-label");
+  });
+
   it("shows only one of the two labels", () => {
     render(
       <ClaimVerdictView verdict={firstVerdict({ mode: "deep" })} repo={REPO} headSha={HEAD_SHA} />,
@@ -191,5 +254,31 @@ describe("review mode label", () => {
     expect(container.querySelector(".mode-label")).toBeNull();
     expect(screen.queryByText(/turbo/)).not.toBeInTheDocument();
     expect(screen.getByText("Supported", { exact: false })).toHaveTextContent("✓ Supported");
+  });
+});
+
+describe("tallyCounts", () => {
+  it("names each count in the same words and order as the report", () => {
+    expect(
+      tallyCounts({
+        claims: 4,
+        supported: 1,
+        contradicted: 1,
+        insufficient_evidence: 1,
+        analysis_failed: 1,
+      }),
+    ).toBe("1 supported, 1 contradicted, 1 insufficient evidence, 1 analysis failed");
+  });
+
+  it("leaves out the statuses no claim has", () => {
+    expect(
+      tallyCounts({
+        claims: 3,
+        supported: 0,
+        contradicted: 2,
+        insufficient_evidence: 0,
+        analysis_failed: 1,
+      }),
+    ).toBe("2 contradicted, 1 analysis failed");
   });
 });
