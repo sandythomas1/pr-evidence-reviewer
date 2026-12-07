@@ -28,10 +28,11 @@ from pr_evidence_reviewer.github.client import GitHubClient
 from pr_evidence_reviewer.github.token import GhCliTokenProvider
 from pr_evidence_reviewer.keys.store import KeyStore
 from pr_evidence_reviewer.llm.base import LLMProvider
-from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
-from pr_evidence_reviewer.llm.codex import CodexProvider
-from pr_evidence_reviewer.llm.gemini import GeminiCliProvider
-from pr_evidence_reviewer.llm.ollama import OllamaProvider
+from pr_evidence_reviewer.llm.selection import default_providers
+from pr_evidence_reviewer.observability.logging import (
+    QUIET_HTTP_LOGGERS as QUIET_HTTP_LOGGERS,
+)
+from pr_evidence_reviewer.observability.logging import quiet_http_loggers
 from pr_evidence_reviewer.review.job_runner import JobManager
 
 logger = logging.getLogger(__name__)
@@ -50,30 +51,6 @@ def _health_router() -> APIRouter:
         return HealthResponse(status="ok", version=__version__)
 
     return router
-
-
-QUIET_HTTP_LOGGERS = ("httpx", "httpcore")
-
-
-def quiet_http_loggers() -> None:
-    """httpx logs every request URL at INFO, and a repository download URL carries a short-lived
-    token (threat T3). Keep the HTTP client loggers at WARNING whatever the root level is."""
-    for name in QUIET_HTTP_LOGGERS:
-        logging.getLogger(name).setLevel(logging.WARNING)
-
-
-def _default_providers(settings: Settings) -> list[LLMProvider]:
-    """The signed-in CLI providers first, then the local model, which is opt-in (needs a model)."""
-    return [
-        ClaudeCodeProvider(),
-        CodexProvider(),
-        GeminiCliProvider(),
-        OllamaProvider(
-            base_url=settings.ollama_url,
-            model=settings.ollama_model,
-            allow_remote=settings.ollama_allow_remote,
-        ),
-    ]
 
 
 def _load_keys(keys: KeyStore) -> None:
@@ -140,7 +117,7 @@ def create_app(
     # Built before the providers, so the hosted-provider adapters (#22) can read keys from it.
     app.state.keys = KeyStore(settings.data_dir)
     app.state.snapshot_source = snapshot_source or GitHubClient(GhCliTokenProvider())
-    app.state.providers = providers if providers is not None else _default_providers(settings)
+    app.state.providers = providers if providers is not None else default_providers(settings)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     install_security_headers(app)
     keys_api.install_no_store(app, (keys_api.KEYS_PATH, reviews.REVIEWS_PATH))

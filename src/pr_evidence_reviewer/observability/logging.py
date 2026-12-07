@@ -21,6 +21,7 @@ from pr_evidence_reviewer.observability.redaction import SecretRegistry, redact
 DROPPED_MESSAGE = "log record dropped: redaction failed"
 UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 CRASH_LOGGER = "pr_evidence_reviewer.crash"
+QUIET_HTTP_LOGGERS = ("httpx", "httpcore")
 
 # Attributes every LogRecord has; anything else on a record came from `extra=`. uvicorn's
 # `color_message` is the message again with terminal colour codes, so it's left out too.
@@ -96,6 +97,14 @@ class _JsonStreamHandler(logging.StreamHandler[TextIO]):
     def handleError(self, record: logging.LogRecord) -> None:
         """The default prints the raw message and args to stderr, which could hold a secret.
         A stream that can't be written to can't report its own failure either, so stay quiet."""
+
+
+def quiet_http_loggers() -> None:
+    """httpx logs every request URL at INFO, and a repository download URL carries a short-lived
+    token (threat T3) while any request URL names the repository. Keep the HTTP client loggers at
+    WARNING whatever the root level is."""
+    for name in QUIET_HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def configure_logging(level: int | str = "INFO", stream: TextIO | None = None) -> None:
