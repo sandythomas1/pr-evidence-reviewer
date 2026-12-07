@@ -88,3 +88,6 @@ No pre-existing failures were found.
 --config playwright.demo.config.ts`. Frames at 3, 18 and 27 s were checked: the captions match AC1, AC4
 and AC5, the outcomes are on screen, the data is seeded only and there are no error overlays. Not
 published (the Lead publishes).
+
+## Re-verification after fix round 1 (Lead, 01:17)
+After D1–D3 and the UX fixes: web lint, typecheck, vitest 177 passed, build, format:check (implementer); all Playwright specs 33/33 passed (Lead); demo re-recorded on this code, frames checked (captions match AC1–AC5, seeded data only, no error overlays).
