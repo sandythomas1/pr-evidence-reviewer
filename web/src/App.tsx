@@ -1,88 +1,83 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   ApiError,
-  fetchClaims,
+  cancelReview as cancelReviewJob,
   fetchProviders,
-  fetchSnapshot,
-  fetchVerdicts,
+  fetchReview,
   newReviewId as makeReviewId,
+  startReview as startReviewJob,
 } from "./api";
-import { ClaimsView, type ClaimsState } from "./components/ClaimsView";
+import { ClaimsView } from "./components/ClaimsView";
 import { PrLinkForm } from "./components/PrLinkForm";
 import { defaultProvider, ProviderSelect, type ProvidersState } from "./components/ProviderSelect";
+import { ReportSummary } from "./components/ReportSummary";
+import { ReviewProgress, stepLabel } from "./components/ReviewProgress";
 import { SnapshotView } from "./components/SnapshotView";
-import {
-  STATUS_ORDER,
-  noneAssessed,
-  statusLabel,
-  type VerdictsState,
-} from "./components/VerdictView";
-import type {
-  Claim,
-  ClaimsResponse,
-  ProviderStatus,
-  PullRequestSnapshot,
-  VerdictSet,
-  VerdictsResponse,
-} from "./types";
+import { verdictCounts } from "./components/VerdictView";
+import { isActive, POLL_INTERVAL_MS, pollReview } from "./reviewPolling";
+import type { ProviderStatus, ReviewJob, ReviewReport } from "./types";
 
 type State =
   | { kind: "idle" }
-  | { kind: "loading" }
+  | { kind: "starting" }
   | { kind: "error"; message: string }
   | {
-      kind: "loaded";
-      snapshot: PullRequestSnapshot;
-      claims: ClaimsState;
-      verdicts: VerdictsState;
+      kind: "job";
+      job: ReviewJob;
+      /** True while the runner is asked to cancel. */
+      cancelling: boolean;
+      /** Why the page lost track of the review; polling has stopped. */
+      problem: string | null;
     };
 
 interface Props {
-  loadSnapshot?: (prUrl: string, reviewId: string) => Promise<PullRequestSnapshot>;
-  loadClaims?: (
-    prUrl: string,
-    providerId: string | null,
-    reviewId: string,
-  ) => Promise<ClaimsResponse>;
-  loadVerdicts?: (
-    prUrl: string,
-    claims: Claim[],
-    providerId: string | null,
-    reviewId: string,
-  ) => Promise<VerdictsResponse>;
+  startReview?: (prUrl: string, providerId: string | null, reviewId: string) => Promise<ReviewJob>;
+  loadReview?: (jobId: string) => Promise<ReviewJob>;
+  cancelReview?: (jobId: string) => Promise<ReviewJob>;
   loadProviders?: () => Promise<ProviderStatus[]>;
   newReviewId?: () => string;
+  pollIntervalMs?: number;
 }
 
 const errorMessage = (error: unknown) =>
   error instanceof ApiError ? error.message : "Something went wrong. Try again.";
 
-function announcement(state: State): string {
-  switch (state.kind) {
-    case "loading":
-      return "Loading the pull request from GitHub…";
-    case "loaded": {
-      const { owner, repo, number } = state.snapshot.ref;
-      const name = `${owner}/${repo} #${String(number)}`;
-      if (state.claims.kind === "loading") return `Loaded ${name}. Finding its claims…`;
-      if (state.claims.kind === "error") return `Loaded ${name}. Its claims couldn't be found.`;
-      const count = state.claims.claims.claims.length;
-      const found = `Loaded ${name}. Found ${String(count)} ${count === 1 ? "claim" : "claims"}.`;
-      if (state.verdicts.kind === "loading")
-        return `${found} Checking them against the diff, the repository's code and tests, and the CI checks. This can take a few minutes…`;
-      if (
-        state.verdicts.kind === "error" ||
-        (state.verdicts.kind === "loaded" &&
-          noneAssessed(state.claims.claims.claims, state.verdicts.verdicts))
-      )
-        return `${found} They couldn't be checked.`;
-      if (state.verdicts.kind === "loaded")
-        return `${found} ${verdictSummary(state.verdicts.verdicts)}`;
-      return found;
+const NO_REPORT = "The review finished, but its report couldn't be read. Try again.";
+
+function reportAnnouncement({ snapshot, claims, verdicts }: ReviewReport): string {
+  const { owner, repo, number } = snapshot.ref;
+  const finished = `Review of ${owner}/${repo} #${String(number)} finished.`;
+  const count = claims.claims.length;
+  if (count === 0) return `${finished} There were no claims to check.`;
+  const noun = count === 1 ? "claim" : "claims";
+  return `${finished} Of ${String(count)} ${noun}: ${verdictCounts(claims.claims, verdicts)}.`;
+}
+
+/** Changes only when a step starts or the review ends, so a poll with no news says nothing. */
+function jobAnnouncement(job: ReviewJob): string {
+  switch (job.status) {
+    case "queued":
+    case "running": {
+      if (job.cancel_requested) return "Stopping the review…";
+      const running = job.steps.find((step) => step.status === "running");
+      if (running) return `In progress: ${stepLabel(running.name)}.`;
+      return job.status === "queued" ? "The review is waiting to start." : "";
     }
+    case "succeeded":
+      return job.report ? reportAnnouncement(job.report) : "";
+    case "failed":
+      return "The review couldn't finish.";
+    case "cancelled":
+      return "Review cancelled.";
     default:
       return "";
   }
+}
+
+function announcement(state: State): string {
+  if (state.kind === "starting") return "Starting the review…";
+  if (state.kind === "job" && state.problem === null) return jobAnnouncement(state.job);
+  return "";
 }
 
 function providerName(providers: ProvidersState, providerId: string | null): string | null {
@@ -90,25 +85,60 @@ function providerName(providers: ProvidersState, providerId: string | null): str
   return providers.providers.find((provider) => provider.id === providerId)?.name ?? null;
 }
 
-/** For example "Checked: 1 supported, 1 insufficient evidence." */
-function verdictSummary(set: VerdictSet): string {
-  const counts = STATUS_ORDER.map((status) => {
-    const count = set.verdicts.filter((verdict) => verdict.status === status).length;
-    return count ? `${String(count)} ${statusLabel(status).toLowerCase()}` : null;
-  }).filter((part) => part !== null);
-  return counts.length ? `Checked: ${counts.join(", ")}.` : "Checked.";
+function Report({
+  job,
+  report,
+  providers,
+  headingRef,
+}: {
+  job: ReviewJob;
+  report: ReviewReport;
+  providers: ProvidersState;
+  headingRef: RefObject<HTMLHeadingElement | null>;
+}) {
+  const { snapshot, claims, verdicts } = report;
+  const checkedBy = providerName(providers, verdicts.provider ?? claims.provider);
+  return (
+    <>
+      <ReportSummary
+        report={report}
+        mode={job.mode}
+        providerName={checkedBy}
+        headingRef={headingRef}
+      />
+      <SnapshotView snapshot={snapshot} />
+      {/* Every citation refers to the commit the verdicts were checked at: this snapshot's. */}
+      <ClaimsView
+        state={{ kind: "loaded", claims }}
+        verdicts={{ kind: "loaded", verdicts, repo: snapshot.ref }}
+        providerName={providerName(providers, claims.provider)}
+        verdictsProviderName={providerName(providers, verdicts.provider)}
+        summaryMode={job.mode}
+      />
+    </>
+  );
 }
 
 export function App({
-  loadSnapshot = fetchSnapshot,
-  loadClaims = fetchClaims,
-  loadVerdicts = fetchVerdicts,
+  startReview = startReviewJob,
+  loadReview = fetchReview,
+  cancelReview = cancelReviewJob,
   loadProviders = fetchProviders,
   newReviewId = makeReviewId,
+  pollIntervalMs = POLL_INTERVAL_MS,
 }: Props) {
   const [state, setState] = useState<State>({ kind: "idle" });
   const [providers, setProviders] = useState<ProvidersState>({ kind: "loading" });
   const [providerId, setProviderId] = useState<string | null>(null);
+  // Bumped by every new review and on unmount, so a reply for an older one is ignored.
+  const session = useRef(0);
+  const stopPolling = useRef<(() => void) | null>(null);
+  // Focus handling for the end of a review: the Cancel button goes away with it.
+  const cancelFocused = useRef(false);
+  const wasActive = useRef(false);
+  const outcomeRef = useRef<HTMLDivElement>(null);
+  const summaryHeadingRef = useRef<HTMLHeadingElement>(null);
+  const jobStatus = state.kind === "job" ? state.job.status : null;
 
   useEffect(() => {
     let current = true;
@@ -127,64 +157,97 @@ export function App({
     };
   }, [loadProviders]);
 
-  async function load(prUrl: string) {
-    // One review uses one provider: the choice when it started, for the claims and the verdicts.
+  useEffect(
+    () => () => {
+      session.current += 1;
+      stopPolling.current?.();
+      stopPolling.current = null;
+    },
+    [],
+  );
+
+  function halt() {
+    stopPolling.current?.();
+    stopPolling.current = null;
+  }
+
+  // When a review ends while focus was on Cancel, focus would drop to the page. Move it to what
+  // replaced the button: the summary, or the cancelled or failed outcome. Only then: polling
+  // never moves focus.
+  useEffect(() => {
+    const active = jobStatus === "queued" || jobStatus === "running";
+    const ended = wasActive.current && !active && jobStatus !== null;
+    wasActive.current = active;
+    if (!ended || !cancelFocused.current) return;
+    cancelFocused.current = false;
+    const focused = document.activeElement;
+    if (focused !== null && focused !== document.body && focused.isConnected) return;
+    const target = jobStatus === "succeeded" ? summaryHeadingRef.current : outcomeRef.current;
+    target?.focus();
+  }, [jobStatus]);
+
+  /** Show the review and keep asking for its status until it ends. */
+  function follow(job: ReviewJob, run: number) {
+    halt();
+    setState({ kind: "job", job, cancelling: false, problem: null });
+    stopPolling.current = pollReview(job, {
+      load: loadReview,
+      intervalMs: pollIntervalMs,
+      onUpdate: (next) => {
+        if (run !== session.current) return;
+        setState((current) => (current.kind === "job" ? { ...current, job: next } : current));
+      },
+      onError: (error) => {
+        if (run !== session.current) return;
+        setState((current) =>
+          current.kind === "job" ? { ...current, problem: errorMessage(error) } : current,
+        );
+      },
+    });
+  }
+
+  async function start(prUrl: string) {
+    halt();
+    session.current += 1;
+    const run = session.current;
+    // One review uses one provider: the choice when it started.
     const chosenProvider = providerId;
-    // One review id ties the runner's log lines for the snapshot, claims, and verdicts together.
-    const reviewId = newReviewId();
-    setState({ kind: "loading" });
-    let snapshot: PullRequestSnapshot;
+    setState({ kind: "starting" });
+    let job: ReviewJob;
     try {
-      snapshot = await loadSnapshot(prUrl, reviewId);
+      // One review id ties the runner's log lines for this review together.
+      job = await startReview(prUrl, chosenProvider, newReviewId());
     } catch (error) {
-      setState({ kind: "error", message: errorMessage(error) });
+      if (run === session.current) setState({ kind: "error", message: errorMessage(error) });
       return;
     }
-    // Show the snapshot right away; the model step can take a minute.
-    const idle: VerdictsState = { kind: "idle" };
-    setState({ kind: "loaded", snapshot, claims: { kind: "loading" }, verdicts: idle });
-    let found: ClaimsResponse;
+    if (run === session.current) follow(job, run);
+  }
+
+  async function cancel(jobId: string) {
+    const run = session.current;
+    // Stop asking while the runner cancels, so an older status can't overwrite its answer.
+    halt();
+    setState((current) => (current.kind === "job" ? { ...current, cancelling: true } : current));
+    let after: ReviewJob;
     try {
-      found = await loadClaims(prUrl, chosenProvider, reviewId);
+      after = await cancelReview(jobId);
     } catch (error) {
-      setState({
-        kind: "loaded",
-        snapshot,
-        claims: { kind: "error", message: errorMessage(error) },
-        verdicts: idle,
-      });
+      if (run !== session.current) return;
+      setState((current) =>
+        current.kind === "job"
+          ? { ...current, cancelling: false, problem: errorMessage(error) }
+          : current,
+      );
       return;
     }
-    // The claims were checked against this snapshot's text, so show the two together.
-    const claims: ClaimsState = { kind: "loaded", claims: found.claims };
-    if (found.claims.claims.length === 0) {
-      setState({ kind: "loaded", snapshot: found.snapshot, claims, verdicts: idle });
-      return;
-    }
-    setState({ kind: "loaded", snapshot: found.snapshot, claims, verdicts: { kind: "loading" } });
-    try {
-      const checked = await loadVerdicts(prUrl, found.claims.claims, chosenProvider, reviewId);
-      // Every citation refers to the commit the verdicts were checked at, so show that snapshot.
-      setState({
-        kind: "loaded",
-        snapshot: checked.snapshot,
-        claims,
-        verdicts: { kind: "loaded", verdicts: checked.verdicts, repo: checked.snapshot.ref },
-      });
-    } catch (error) {
-      setState({
-        kind: "loaded",
-        snapshot: found.snapshot,
-        claims,
-        verdicts: { kind: "error", message: errorMessage(error) },
-      });
-    }
+    // Usually cancelled now. If it's still stopping, keep following it until it ends.
+    if (run === session.current) follow(after, run);
   }
 
   const busy =
-    state.kind === "loading" ||
-    (state.kind === "loaded" &&
-      (state.claims.kind === "loading" || state.verdicts.kind === "loading"));
+    state.kind === "starting" ||
+    (state.kind === "job" && isActive(state.job) && state.problem === null);
 
   return (
     <main>
@@ -196,7 +259,7 @@ export function App({
       <PrLinkForm
         busy={busy}
         onSubmit={(prUrl) => {
-          void load(prUrl);
+          if (!busy) void start(prUrl);
         }}
       />
       <ProviderSelect
@@ -213,23 +276,40 @@ export function App({
           {state.message}
         </div>
       )}
-      {state.kind === "loaded" && (
+      {state.kind === "job" && (
         <>
-          <SnapshotView snapshot={state.snapshot} />
-          <ClaimsView
-            state={state.claims}
-            verdicts={state.verdicts}
-            providerName={
-              state.claims.kind === "loaded"
-                ? providerName(providers, state.claims.claims.provider)
-                : null
-            }
-            verdictsProviderName={
-              state.verdicts.kind === "loaded"
-                ? providerName(providers, state.verdicts.verdicts.provider)
-                : null
-            }
-          />
+          {state.job.status !== "succeeded" && (
+            <ReviewProgress
+              job={state.job}
+              canCancel={state.problem === null}
+              cancelling={state.cancelling}
+              onCancel={() => {
+                void cancel(state.job.id);
+              }}
+              outcomeRef={outcomeRef}
+              onCancelFocus={(focused) => {
+                cancelFocused.current = focused;
+              }}
+            />
+          )}
+          {state.problem !== null && (
+            <div className="error" role="alert">
+              {state.problem}
+            </div>
+          )}
+          {state.job.status === "succeeded" &&
+            (state.job.report ? (
+              <Report
+                job={state.job}
+                report={state.job.report}
+                providers={providers}
+                headingRef={summaryHeadingRef}
+              />
+            ) : (
+              <div className="error" role="alert">
+                {NO_REPORT}
+              </div>
+            ))}
         </>
       )}
     </main>

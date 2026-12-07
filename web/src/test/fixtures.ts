@@ -3,6 +3,10 @@ import type {
   CodeCitation,
   ProviderStatus,
   PullRequestSnapshot,
+  ReviewJob,
+  ReviewStep,
+  StepName,
+  StepStatus,
   VerdictSet,
 } from "../types";
 
@@ -185,4 +189,57 @@ export function makeCodeCitation(overrides: Partial<CodeCitation> = {}): CodeCit
     commit: HEAD_SHA,
     ...overrides,
   };
+}
+
+export const JOB_ID = "0123456789abcdef0123456789abcdef";
+export const OTHER_JOB_ID = "fedcba9876543210fedcba9876543210";
+
+const STEP_NAMES: StepName[] = ["fetch_pr", "extract_claims", "gather_evidence", "assess_claims"];
+
+/** The four steps in order, with the given statuses; counts go on the last step when given. */
+export function makeSteps(
+  statuses: [StepStatus, StepStatus, StepStatus, StepStatus],
+  counts: { done: number; total: number } | null = null,
+): ReviewStep[] {
+  return STEP_NAMES.map((name, index) => ({
+    name,
+    status: statuses[index] ?? "pending",
+    done: name === "assess_claims" && counts ? counts.done : null,
+    total: name === "assess_claims" && counts ? counts.total : null,
+  }));
+}
+
+/** A job the runner has just accepted: queued, nothing started. */
+export function makeJob(overrides: Partial<ReviewJob> = {}): ReviewJob {
+  return {
+    id: JOB_ID,
+    status: "queued",
+    mode: "standard",
+    provider: "claude_code",
+    pr: { owner: "octo-org", repo: "widgets", number: 42 },
+    head_sha: null,
+    steps: makeSteps(["pending", "pending", "pending", "pending"]),
+    cancel_requested: false,
+    error: null,
+    report: null,
+    created_at: "2026-12-07T01:00:00Z",
+    started_at: null,
+    finished_at: null,
+    expires_at: null,
+    ...overrides,
+  };
+}
+
+/** A finished job whose report holds the usual snapshot, claims and verdicts. */
+export function makeSucceededJob(overrides: Partial<ReviewJob> = {}): ReviewJob {
+  return makeJob({
+    status: "succeeded",
+    head_sha: HEAD_SHA,
+    steps: makeSteps(["done", "done", "done", "done"], { done: 2, total: 2 }),
+    report: { snapshot: makeSnapshot(), claims: makeClaimSet(), verdicts: makeVerdictSet() },
+    started_at: "2026-12-07T01:00:01Z",
+    finished_at: "2026-12-07T01:02:00Z",
+    expires_at: "2026-12-07T02:02:00Z",
+    ...overrides,
+  });
 }

@@ -1,5 +1,11 @@
-import type { Claim, ClaimKind, ClaimSet } from "../types";
-import { AnalysisFailed, ClaimVerdictView, noneAssessed, type VerdictsState } from "./VerdictView";
+import type { Claim, ClaimKind, ClaimSet, ReviewMode } from "../types";
+import {
+  AnalysisFailed,
+  ClaimVerdictView,
+  noneAssessed,
+  withoutDroppedNote,
+  type VerdictsState,
+} from "./VerdictView";
 
 const KIND_LABELS: Record<ClaimKind, string> = {
   behavior: "Behavior",
@@ -25,6 +31,17 @@ interface Props {
   providerName?: string | null;
   /** The same, for the provider id in the verdict set. */
   verdictsProviderName?: string | null;
+  /**
+   * Set when the report summary is shown above, for a review run in this mode. The summary then
+   * names the model and the mode, so the claims don't repeat them.
+   */
+  summaryMode?: ReviewMode | null;
+}
+
+/** For example "Claude Code, using claude-opus-5-5", or null when nothing is known. */
+function who(providerName: string | null, provider: string | null, model: string | null) {
+  if (providerName) return model ? `${providerName}, using ${model}` : providerName;
+  return model ?? provider;
 }
 
 /** For example "Found by Claude Code, using claude-opus-5-5." */
@@ -34,19 +51,32 @@ function attribution(
   provider: string | null,
   model: string | null,
 ) {
-  if (providerName)
-    return model ? `${verb} by ${providerName}, using ${model}.` : `${verb} by ${providerName}.`;
-  const fallback = model ?? provider;
-  return fallback ? `${verb} by ${fallback}.` : null;
+  const name = who(providerName, provider, model);
+  return name ? `${verb} by ${name}.` : null;
 }
 
-function ClaimAssessment({ claim, verdicts }: { claim: Claim; verdicts: VerdictsState }) {
+function ClaimAssessment({
+  claim,
+  verdicts,
+  reportMode,
+}: {
+  claim: Claim;
+  verdicts: VerdictsState;
+  reportMode: ReviewMode | null;
+}) {
   if (verdicts.kind === "error") return <AnalysisFailed reason={NOT_CHECKED} />;
   if (verdicts.kind !== "loaded") return null;
   const { verdicts: set, repo } = verdicts;
   const verdict = set.verdicts.find((item) => item.claim_id === claim.id);
   if (!verdict) return <AnalysisFailed reason={NOT_ASSESSED} />;
-  return <ClaimVerdictView verdict={verdict} repo={repo} headSha={set.head_sha} />;
+  return (
+    <ClaimVerdictView
+      verdict={verdict}
+      repo={repo}
+      headSha={set.head_sha}
+      reportMode={reportMode}
+    />
+  );
 }
 
 function VerdictsSummary({ claims, verdicts }: { claims: Claim[]; verdicts: VerdictsState }) {
@@ -74,7 +104,9 @@ function VerdictsSummary({ claims, verdicts }: { claims: Claim[]; verdicts: Verd
     );
   }
 
-  const { notes, scope_limitations: notChecked } = verdicts.verdicts;
+  const { scope_limitations: notChecked, dropped_citations: dropped } = verdicts.verdicts;
+  // The report summary states how many citations were left out, so the runner's note isn't repeated.
+  const notes = withoutDroppedNote(verdicts.verdicts.notes, dropped);
   // With no verdict at all, the reason comes first and nothing describes verdicts.
   const failed = noneAssessed(claims, verdicts.verdicts);
   return (
@@ -86,20 +118,11 @@ function VerdictsSummary({ claims, verdicts }: { claims: Claim[]; verdicts: Verd
           ))}
         </div>
       ) : (
-        <>
-          <p className="hint">
-            Each verdict covers only the evidence the reviewer could read at this commit: the diff
-            and the CI checks, plus, when the repository could be read, a search of its code, its
-            tests, and the functions and classes around each change. Anything under “Not checked”
-            wasn&apos;t used. Reading code can&apos;t prove how it runs, and a test isn&apos;t proof
-            that it ran. You make the approval decision.
+        notes.map((note) => (
+          <p key={note} className="note">
+            {note}
           </p>
-          {notes.map((note) => (
-            <p key={note} className="note">
-              {note}
-            </p>
-          ))}
-        </>
+        ))
       )}
       {notChecked.length > 0 && (
         <section aria-labelledby="verdicts-gaps-title" className="gaps">
@@ -120,6 +143,7 @@ function Body({
   verdicts = { kind: "idle" },
   providerName = null,
   verdictsProviderName = null,
+  summaryMode = null,
 }: Props) {
   if (state.kind === "loading") {
     return <p className="hint">Reading the description and pulling out its claims…</p>;
@@ -133,16 +157,22 @@ function Body({
   }
 
   const { claims, notes, scope_limitations: notRead, model, provider } = state.claims;
-  const found = attribution("Found", providerName, provider, model);
-  const checked =
-    verdicts.kind === "loaded" && !noneAssessed(claims, verdicts.verdicts)
-      ? attribution(
-          "Checked",
-          verdictsProviderName,
-          verdicts.verdicts.provider,
-          verdicts.verdicts.model,
-        )
-      : null;
+  const assessed = verdicts.kind === "loaded" && !noneAssessed(claims, verdicts.verdicts);
+  const checkedSet = verdicts.kind === "loaded" ? verdicts.verdicts : null;
+  const checker = checkedSet
+    ? who(verdictsProviderName, checkedSet.provider, checkedSet.model)
+    : null;
+  let credits: string[];
+  if (summaryMode === null) {
+    const found = attribution("Found", providerName, provider, model);
+    const checked = assessed && checker ? `Checked by ${checker}.` : null;
+    credits = [found, checked].filter((line) => line !== null);
+  } else {
+    // The summary's Model row names who checked the claims. Only a different finder needs a line.
+    const finder = who(providerName, provider, model);
+    const differ = assessed && finder && checker && provider !== checkedSet?.provider;
+    credits = differ ? [`Claims found by ${finder}; checked by ${checker}.`] : [];
+  }
   return (
     <>
       {claims.length > 0 && <VerdictsSummary claims={claims} verdicts={verdicts} />}
@@ -168,13 +198,16 @@ function Body({
               <span className="badge neutral">{KIND_LABELS[claim.kind]}</span>
               <p className="statement">{claim.statement}</p>
               <blockquote>{claim.quote}</blockquote>
-              <ClaimAssessment claim={claim} verdicts={verdicts} />
+              <ClaimAssessment claim={claim} verdicts={verdicts} reportMode={summaryMode} />
             </li>
           ))}
         </ol>
       )}
-      {found && <p className="hint">{found}</p>}
-      {checked && <p className="hint">{checked}</p>}
+      {credits.map((line) => (
+        <p key={line} className="hint">
+          {line}
+        </p>
+      ))}
     </>
   );
 }
@@ -184,6 +217,7 @@ export function ClaimsView({
   verdicts = { kind: "idle" },
   providerName = null,
   verdictsProviderName = null,
+  summaryMode = null,
 }: Props) {
   const count = state.kind === "loaded" ? ` (${String(state.claims.claims.length)})` : "";
   return (
@@ -198,6 +232,7 @@ export function ClaimsView({
         verdicts={verdicts}
         providerName={providerName}
         verdictsProviderName={verdictsProviderName}
+        summaryMode={summaryMode}
       />
     </section>
   );

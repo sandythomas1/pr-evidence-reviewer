@@ -2,7 +2,8 @@
 
 Usage, from the repo root with the repo root on PYTHONPATH (the spec sets it):
 
-- `serve <dir> <port>`: `create_app` + uvicorn with `Settings(cache_dir=<dir>/cache, data_dir=<dir>/data)`,
+- `serve <dir> <port> [<web_dist>]`: `create_app` + uvicorn with `Settings(cache_dir=<dir>/cache,
+  data_dir=<dir>/data)`, serving the UI built into `<web_dist>` when given (the spec builds it),
   small deep-review limits, and the test-only constructor seams: a fake GitHub (snapshot), a fake archive
   source (the repository at the head commit), a real `ClaudeCodeProvider` whose `which` and process runner
   are stand-ins, and a real `CodexProvider` over a runner that only counts calls. Nothing here is switched
@@ -285,9 +286,10 @@ class CountingRunner:
         return ProcessResult(returncode=1, stdout=b"", stderr=b"never expected")
 
 
-def serve(folder: Path, port: int) -> None:
+def serve(folder: Path, port: int, web_dist: Path | None = None) -> None:
     settings = Settings(
         port=port,
+        **({} if web_dist is None else {"web_dist": web_dist}),
         cache_dir=folder / "cache",
         data_dir=folder / "data",
         deep_review_timeout_seconds=30.0,
@@ -330,6 +332,6 @@ def facts(folder: Path) -> dict[str, Any]:
 if __name__ == "__main__":
     step, target = sys.argv[1], Path(sys.argv[2])
     if step == "serve":
-        serve(target, int(sys.argv[3]))
+        serve(target, int(sys.argv[3]), Path(sys.argv[4]) if len(sys.argv) > 4 else None)
     else:
         sys.stdout.write(json.dumps(facts(target)) + "\n")

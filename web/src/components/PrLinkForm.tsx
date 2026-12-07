@@ -42,7 +42,7 @@ export function PrLinkForm({ busy, onSubmit }: Props) {
           aria-describedby={problem ? `${hintId} ${problemId}` : hintId}
         />
         <button type="submit" disabled={busy}>
-          {busy ? "Loading…" : "Load pull request"}
+          {busy ? "Reviewing…" : "Review pull request"}
         </button>
       </div>
       {problem && (

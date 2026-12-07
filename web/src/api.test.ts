@@ -1,12 +1,22 @@
 import {
   ApiError,
+  cancelReview,
   fetchClaims,
   fetchProviders,
+  fetchReview,
   fetchSnapshot,
   fetchVerdicts,
   newReviewId,
+  startReview,
 } from "./api";
-import { makeClaimSet, makeProviders, makeSnapshot, makeVerdictSet } from "./test/fixtures";
+import {
+  JOB_ID,
+  makeClaimSet,
+  makeJob,
+  makeProviders,
+  makeSnapshot,
+  makeVerdictSet,
+} from "./test/fixtures";
 
 const LINK = "https://github.com/octo-org/widgets/pull/42";
 
@@ -220,5 +230,147 @@ describe("review id", () => {
     };
 
     expect(newReviewId({ getRandomValues })).toBe("ab".repeat(16));
+  });
+});
+
+describe("startReview", () => {
+  const REVIEW_ID = "3f1c2a9e-5b7d-4e1f-9a2b-8c7d6e5f4a3b";
+
+  it("starts a standard review with the write header and the review id", async () => {
+    const job = makeJob();
+    const fetchImpl = respond(202, job);
+
+    await expect(startReview(LINK, "codex", REVIEW_ID, fetchImpl)).resolves.toEqual(job);
+    expect(fetchImpl).toHaveBeenCalledWith("/api/reviews", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "prev",
+        "X-Review-Id": REVIEW_ID,
+      },
+      body: JSON.stringify({ pr_url: LINK, provider: "codex", mode: "standard" }),
+    });
+  });
+
+  it("lets the runner choose the provider when none is given", async () => {
+    const fetchImpl = respond(202, makeJob());
+
+    await startReview(LINK, null, null, fetchImpl);
+
+    expect(fetchImpl).toHaveBeenCalledWith("/api/reviews", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Requested-With": "prev" },
+      body: JSON.stringify({ pr_url: LINK, mode: "standard" }),
+    });
+  });
+
+  it("follows the review already running for the pull request", async () => {
+    const running = makeJob({ status: "running" });
+    const fetchImpl = vi.fn((path: string) =>
+      Promise.resolve(
+        path === "/api/reviews"
+          ? new Response(
+              JSON.stringify({
+                error: { code: "review_in_progress", message: "Already being reviewed." },
+                job_id: JOB_ID,
+              }),
+              { status: 409 },
+            )
+          : new Response(JSON.stringify(running), { status: 200 }),
+      ),
+    );
+
+    await expect(startReview(LINK, null, null, fetchImpl as typeof fetch)).resolves.toEqual(
+      running,
+    );
+    expect(fetchImpl).toHaveBeenLastCalledWith(`/api/reviews/${JOB_ID}`, { method: "GET" });
+  });
+
+  it("surfaces a 409 without a review id as the runner's message", async () => {
+    const fetchImpl = respond(409, {
+      error: { code: "review_in_progress", message: "Already being reviewed." },
+    });
+
+    await expect(startReview(LINK, null, null, fetchImpl)).rejects.toThrow(
+      "Already being reviewed.",
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("never puts a malformed review id from a 409 into a path", async () => {
+    const fetchImpl = respond(409, {
+      error: { code: "review_in_progress", message: "Already being reviewed." },
+      job_id: "../keys",
+    });
+
+    const error: unknown = await startReview(LINK, null, null, fetchImpl).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe("bad_reply");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces the runner's refusal", async () => {
+    const fetchImpl = respond(403, {
+      error: { code: "cross_site_request", message: "Open the reviewer at its address." },
+    });
+
+    await expect(startReview(LINK, null, null, fetchImpl)).rejects.toThrow(
+      "Open the reviewer at its address.",
+    );
+  });
+
+  it("explains when the runner can't be reached", async () => {
+    const fetchImpl: typeof fetch = () => Promise.reject(new TypeError("Failed to fetch"));
+
+    await expect(startReview(LINK, null, null, fetchImpl)).rejects.toThrow(/prev serve/);
+  });
+});
+
+describe("fetchReview", () => {
+  it("reads the review by its id", async () => {
+    const job = makeJob({ status: "running" });
+    const fetchImpl = respond(200, job);
+
+    await expect(fetchReview(JOB_ID, fetchImpl)).resolves.toEqual(job);
+    expect(fetchImpl).toHaveBeenCalledWith(`/api/reviews/${JOB_ID}`, { method: "GET" });
+  });
+
+  it.each(["", "ABCDEF0123456789ABCDEF0123456789", `${JOB_ID}/../x`, "0".repeat(31), "x"])(
+    "refuses the id %j without calling the runner",
+    async (jobId) => {
+      const fetchImpl = vi.fn();
+
+      await expect(fetchReview(jobId, fetchImpl)).rejects.toBeInstanceOf(ApiError);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    },
+  );
+
+  it("explains when the runner can't be reached", async () => {
+    const fetchImpl: typeof fetch = () => Promise.reject(new TypeError("Failed to fetch"));
+
+    const error: unknown = await fetchReview(JOB_ID, fetchImpl).catch((e: unknown) => e);
+
+    expect((error as ApiError).code).toBe("runner_unreachable");
+  });
+});
+
+describe("cancelReview", () => {
+  it("deletes the review with the write header", async () => {
+    const job = makeJob({ status: "cancelled" });
+    const fetchImpl = respond(200, job);
+
+    await expect(cancelReview(JOB_ID, fetchImpl)).resolves.toEqual(job);
+    expect(fetchImpl).toHaveBeenCalledWith(`/api/reviews/${JOB_ID}`, {
+      method: "DELETE",
+      headers: { "X-Requested-With": "prev" },
+    });
+  });
+
+  it("refuses a malformed id without calling the runner", async () => {
+    const fetchImpl = vi.fn();
+
+    await expect(cancelReview("not-an-id", fetchImpl)).rejects.toBeInstanceOf(ApiError);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
