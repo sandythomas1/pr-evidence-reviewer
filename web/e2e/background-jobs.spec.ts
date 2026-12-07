@@ -120,7 +120,10 @@ test.describe("Background review jobs (#25)", () => {
       const key = latest.status + stepLine(latest);
       if (!seen.has(key)) {
         seen.add(key);
-        entries.push({ label: `GET /api/reviews/${first.id}`, body: `HTTP 200\n${summary(latest)}` });
+        entries.push({
+          label: `GET /api/reviews/${first.id}`,
+          body: `HTTP 200\n${summary(latest)}`,
+        });
       }
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
@@ -128,7 +131,8 @@ test.describe("Background review jobs (#25)", () => {
     expect(latest.steps.map((step) => step.status)).toEqual(["done", "done", "done", "done"]);
     expect(latest.report).not.toBeNull();
     expect(seen.size).toBeGreaterThanOrEqual(3);
-    entries[1].note = "AC1 · polling shows the steps advancing";
+    const polled = entries[1];
+    if (polled) polled.note = "AC1 · polling shows the steps advancing";
     await showTranscript(page, "Start and poll a background review", entries.slice(-5), STEP_MS);
   });
 
@@ -155,9 +159,21 @@ test.describe("Background review jobs (#25)", () => {
       page,
       "Dedupe and cancel",
       [
-        { label: "POST /api/reviews  (same PR)", body: `HTTP 202\n{ id: ${id} }`, note: "AC2 · first start" },
-        { label: "POST /api/reviews  (same PR again)", body: await shown(again), note: "AC2 · 409 with the same id" },
-        { label: `DELETE /api/reviews/${id}`, body: `HTTP 200\n${summary(final)}`, note: "AC2 · cancelled" },
+        {
+          label: "POST /api/reviews  (same PR)",
+          body: `HTTP 202\n{ id: ${id} }`,
+          note: "AC2 · first start",
+        },
+        {
+          label: "POST /api/reviews  (same PR again)",
+          body: await shown(again),
+          note: "AC2 · 409 with the same id",
+        },
+        {
+          label: `DELETE /api/reviews/${id}`,
+          body: `HTTP 200\n${summary(final)}`,
+          note: "AC2 · cancelled",
+        },
       ],
       STEP_MS,
     );
@@ -176,7 +192,11 @@ test.describe("Background review jobs (#25)", () => {
       page,
       "Not found and cross-site refusal",
       [
-        { label: `GET /api/reviews/${"0".repeat(32)}`, body: await shown(unknown), note: "404 · unknown id" },
+        {
+          label: `GET /api/reviews/${"0".repeat(32)}`,
+          body: await shown(unknown),
+          note: "404 · unknown id",
+        },
         {
           label: "POST /api/reviews  Origin: https://evil.example",
           body: await shown(foreign),

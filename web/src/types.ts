@@ -137,3 +137,46 @@ export interface VerdictsResponse {
   snapshot: PullRequestSnapshot;
   verdicts: VerdictSet;
 }
+
+/** Mirrors pr_evidence_reviewer.review.jobs: one background review and its progress. */
+export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type StepName = "fetch_pr" | "extract_claims" | "gather_evidence" | "assess_claims";
+export type StepStatus = "pending" | "running" | "done" | "failed" | "skipped";
+
+export interface ReviewStep {
+  name: StepName;
+  status: StepStatus;
+  done: number | null;
+  total: number | null;
+}
+
+/** Why a job failed. The message is one of the runner's fixed, user-safe reasons. */
+export interface ReviewJobError {
+  step: StepName;
+  code: string;
+  message: string;
+}
+
+/** What /api/claims and /api/verdicts return, together, once a job has succeeded. */
+export interface ReviewReport {
+  snapshot: PullRequestSnapshot;
+  claims: ClaimSet;
+  verdicts: VerdictSet;
+}
+
+export interface ReviewJob {
+  id: string;
+  status: JobStatus;
+  mode: ReviewMode;
+  provider: string;
+  pr: PullRequestRef;
+  head_sha: string | null;
+  steps: ReviewStep[];
+  cancel_requested: boolean;
+  error: ReviewJobError | null;
+  report: ReviewReport | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  expires_at: string | null;
+}

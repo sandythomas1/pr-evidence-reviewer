@@ -5,7 +5,9 @@
  * The replies are not hand-written: `e2e/fixtures/assess_claims_fixtures.py` builds them from the
  * golden-test inputs and outputs in tests/review/ (snapshot, claims c1–c4, mixed.json,
  * provider_failure.json) through the runner's own response models. The provider is the fake one the
- * goldens were made with ("fake" / "Fake model").
+ * goldens were made with ("fake" / "Fake model"). Since #26 the page runs a review as one background
+ * job, so the golden report comes back from the job API: the 202 reply to POST /api/reviews, then the
+ * succeeded GET /api/reviews/{id}, both built by the runner's own Job state machine.
  *
  * The first test runs the backend tests behind AC1, AC2 and AC5 and shows their real output.
  */
@@ -18,6 +20,7 @@ import type {
   ClaimsResponse,
   ProviderStatus,
   PullRequestSnapshot,
+  ReviewJob,
   VerdictsResponse,
 } from "../src/types";
 import { beat, caption, showTranscript } from "./support/pr-demo";
@@ -29,11 +32,14 @@ const DRIVER = "web/e2e/fixtures/assess_claims_fixtures.py";
 const VITE = path.join(WEB_ROOT, "node_modules", "vite", "bin", "vite.js");
 const CAPTION_MS = 1300;
 
+type Case = "mixed" | "provider_failure";
+
 interface Fixtures {
   providers: ProviderStatus[];
   snapshot: PullRequestSnapshot;
   claims: ClaimsResponse;
-  verdicts: { mixed: VerdictsResponse; provider_failure: VerdictsResponse };
+  verdicts: Record<Case, VerdictsResponse>;
+  jobs: Record<Case, { queued: ReviewJob; succeeded: ReviewJob }>;
 }
 
 const PYTEST_ARGS = [
@@ -85,14 +91,17 @@ test.afterAll(async () => {
   await stopServer(server);
 });
 
-/** Answers every /api/* call from the fixtures and records the requests the page sent. */
-async function mockRunner(page: Page, verdicts: VerdictsResponse): Promise<Request[]> {
+/**
+ * Answers every /api/* call from the fixtures and records the requests the page sent. The review job
+ * is queued when started and has succeeded, with the golden report, on the first status check.
+ */
+async function mockRunner(page: Page, review: Case): Promise<Request[]> {
   const sent: Request[] = [];
-  const replies: Record<string, unknown> = {
-    "GET /api/providers": fixtures.providers,
-    "POST /api/snapshots": fixtures.snapshot,
-    "POST /api/claims": fixtures.claims,
-    "POST /api/verdicts": verdicts,
+  const { queued, succeeded } = fixtures.jobs[review];
+  const replies: Record<string, { status: number; json: unknown }> = {
+    "GET /api/providers": { status: 200, json: fixtures.providers },
+    "POST /api/reviews": { status: 202, json: queued },
+    [`GET /api/reviews/${succeeded.id}`]: { status: 200, json: succeeded },
   };
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
@@ -100,8 +109,9 @@ async function mockRunner(page: Page, verdicts: VerdictsResponse): Promise<Reque
       const request = route.request();
       sent.push(request);
       const key = `${request.method()} ${new URL(request.url()).pathname}`;
-      if (key in replies) {
-        await route.fulfill({ json: replies[key] });
+      const reply = replies[key];
+      if (reply) {
+        await route.fulfill(reply);
       } else {
         await route.fulfill({
           status: 404,
@@ -118,10 +128,10 @@ async function review(page: Page): Promise<Locator> {
   await page.goto(baseURL);
   await expect(page.getByLabel("Model provider")).toHaveValue("fake");
   await page.getByLabel("Pull request link").fill(fixtures.snapshot.html_url);
-  await page.getByRole("button", { name: "Load pull request" }).click();
+  await page.getByRole("button", { name: "Review pull request" }).click();
   const section = page.locator("section.claims-section");
   await expect(section.getByRole("heading", { name: "Claims (4)" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Load pull request" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Review pull request" })).toBeEnabled();
   return section;
 }
 
@@ -172,7 +182,7 @@ test.describe("assess-claims", () => {
   test("AC3 · AC5 · the golden mixed reply shows each verdict with the citations that checked out", async ({
     page,
   }) => {
-    const sent = await mockRunner(page, fixtures.verdicts.mixed);
+    const sent = await mockRunner(page, "mixed");
     await page.goto(baseURL);
     await caption(
       page,
@@ -189,8 +199,11 @@ test.describe("assess-claims", () => {
       "href",
       `https://github.com/acme/shop/blob/${headSha}/src/upload.py#L2-L3`,
     );
-    // The invented second citation was dropped by the validator and is reported, not shown.
-    await expect(c1).toContainText("1 citation was left out");
+    // The invented second citation was dropped by the validator and is reported, not shown. Since #26
+    // the page states the count in its own words instead of repeating the runner's note.
+    await expect(c1.locator(".dropped-citations")).toHaveText(
+      "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit.",
+    );
 
     const c2 = claimItem(section, statement("c2"));
     await expect(c2.locator(".verdict-badge")).toHaveText(/Contradicted/);
@@ -205,14 +218,26 @@ test.describe("assess-claims", () => {
     await expect(c4).toContainText("The model didn't return an assessment for this claim.");
 
     await expect(section.getByRole("alert")).toHaveCount(0);
-    await expect(section.getByText("Checked by Fake model, using fake-1.")).toBeVisible();
+    // The report summary names the model once; the claims don't repeat it.
+    await expect(
+      page.getByRole("region", { name: "Review summary" }).locator("dl.inspected"),
+    ).toContainText("ModelFake model, using fake-1");
+    await expect(section.getByText(/(Found|Checked) by/)).toHaveCount(0);
 
-    const verdictsRequest = sent.find((request) => request.url().endsWith("/api/verdicts"));
-    expect(verdictsRequest?.postDataJSON()).toEqual({
+    // One background review with the chosen provider; the runner finds and checks the claims itself.
+    const started = sent.filter(
+      (request) => request.method() === "POST" && request.url().endsWith("/api/reviews"),
+    );
+    expect(started).toHaveLength(1);
+    expect(started[0]?.postDataJSON()).toEqual({
       pr_url: fixtures.snapshot.html_url,
-      claims: fixtures.claims.claims.claims,
       provider: "fake",
+      mode: "standard",
     });
+    expect(started[0]?.headers()["x-requested-with"]).toBe("prev");
+    expect(started[0]?.headers()["x-review-id"]).toBeTruthy();
+    const oldEndpoints = /\/api\/(snapshots|claims|verdicts)$/;
+    expect(sent.filter((request) => oldEndpoints.test(request.url()))).toEqual([]);
 
     await c1.scrollIntoViewIfNeeded();
     await beat(page, 2000);
@@ -223,7 +248,7 @@ test.describe("assess-claims", () => {
   test("AC4 · a provider failure marks every claim Analysis failed and says why, with no verdict", async ({
     page,
   }) => {
-    await mockRunner(page, fixtures.verdicts.provider_failure);
+    await mockRunner(page, "provider_failure");
     await page.goto(baseURL);
     await caption(
       page,
@@ -253,9 +278,16 @@ test.describe("assess-claims", () => {
     }
     await expect(section.getByText(/Supported|Contradicted|Insufficient evidence/)).toHaveCount(0);
     await expect(section.getByRole("heading", { name: "Evidence" })).toHaveCount(0);
-    await expect(section.getByText(/Each verdict covers/)).toHaveCount(0);
+    // Nothing on the page reads as describing verdicts, the summary included.
+    await expect(page.getByText(/Each verdict covers/)).toHaveCount(0);
     await expect(section.getByText(/Checked by/)).toHaveCount(0);
-    await expect(page.getByRole("status")).toContainText("They couldn't be checked.");
+    await expect(page.getByRole("status")).toContainText(
+      "finished. Of 4 claims: 4 analysis failed.",
+    );
+    // The report summary counts the failure in words and keeps the "You decide" boundary.
+    const summary = page.getByRole("region", { name: "Review summary" });
+    await expect(summary).toContainText("Of 4 claims: 4 analysis failed.");
+    await expect(summary.getByRole("heading", { name: "You decide" })).toBeVisible();
 
     await alert.scrollIntoViewIfNeeded();
     await beat(page, 2500);

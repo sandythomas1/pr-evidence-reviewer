@@ -31,13 +31,19 @@ const MODE_LABELS: Record<ReviewMode, string> = {
   deep: "Deep review",
 };
 
+/** The mode as words, or null for a mode a newer runner sent that this page doesn't know. */
+export function modeLabel(mode: ReviewMode): string | null {
+  return Object.hasOwn(MODE_LABELS, mode) ? MODE_LABELS[mode] : null;
+}
+
 /** A newer runner may send a mode this page doesn't know; it then shows no label at all. */
 function ModeLabel({ mode }: { mode: ReviewMode }) {
-  if (!Object.hasOwn(MODE_LABELS, mode)) return null;
+  const label = modeLabel(mode);
+  if (label === null) return null;
   return (
     <>
       <span className="visually-hidden">, </span>
-      <span className="mode-label">{MODE_LABELS[mode]}</span>
+      <span className="mode-label">{label}</span>
     </>
   );
 }
@@ -64,6 +70,41 @@ export function noneAssessed(claims: Claim[], set: VerdictSet): boolean {
     const verdict = set.verdicts.find((item) => item.claim_id === claim.id);
     return !verdict || statusDisplay(verdict.status) === STATUS_DISPLAY.analysis_failed;
   });
+}
+
+/**
+ * Verdict counts over the claims, for example "1 supported, 1 insufficient evidence". A claim the
+ * model returned no verdict for counts as analysis failed, as it's shown.
+ */
+export function verdictCounts(claims: Claim[], set: VerdictSet): string {
+  const labels = claims.map((claim) => {
+    const verdict = set.verdicts.find((item) => item.claim_id === claim.id);
+    return statusLabel(verdict ? verdict.status : "analysis_failed");
+  });
+  return STATUS_ORDER.map((status) => {
+    const label = statusLabel(status);
+    const count = labels.filter((item) => item === label).length;
+    return count ? `${String(count)} ${label.toLowerCase()}` : null;
+  })
+    .filter((part) => part !== null)
+    .join(", ");
+}
+
+/** For example "1 citation was left out because it couldn't be confirmed against …". */
+export function droppedCitationsText(count: number): string {
+  return count === 1
+    ? "1 citation was left out because it couldn't be confirmed against the code or CI checks at this commit."
+    : `${String(count)} citations were left out because they couldn't be confirmed against the code or CI checks at this commit.`;
+}
+
+// The runner also writes each dropped-citation count as a note. The page states the count itself,
+// so it leaves that note out instead of saying it twice. If the runner's wording changes, the note
+// shows again: it's only ever a repeat, never lost information.
+const DROPPED_CITATIONS_NOTE = /^\d+ citations? (?:in all )?(?:was|were) left out because/;
+
+/** The notes, minus the runner's own dropped-citations note when the page shows the count. */
+export function withoutDroppedNote(notes: string[], dropped: number): string[] {
+  return dropped > 0 ? notes.filter((note) => !DROPPED_CITATIONS_NOTE.test(note)) : notes;
 }
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
@@ -153,24 +194,30 @@ export function ClaimVerdictView({
   verdict,
   repo,
   headSha,
+  reportMode = null,
 }: {
   verdict: ClaimVerdict;
   repo: PullRequestRef;
   headSha: string;
+  /** The mode the whole report was run in. A verdict in that mode needs no label of its own. */
+  reportMode?: ReviewMode | null;
 }) {
   const { citations } = verdict;
   return (
     <div className="verdict">
       <p className="verdict-status">
         <StatusBadge status={verdict.status} />
-        <ModeLabel mode={verdict.mode} />
+        {verdict.mode !== reportMode && <ModeLabel mode={verdict.mode} />}
       </p>
       {verdict.explanation && <p>{verdict.explanation}</p>}
-      {verdict.notes.map((note) => (
+      {withoutDroppedNote(verdict.notes, verdict.dropped_citations).map((note) => (
         <p key={note} className="note">
           {note}
         </p>
       ))}
+      {verdict.dropped_citations > 0 && (
+        <p className="note dropped-citations">{droppedCitationsText(verdict.dropped_citations)}</p>
+      )}
       {citations.length > 0 && (
         <>
           <h4>Evidence</h4>

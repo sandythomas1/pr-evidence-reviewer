@@ -112,18 +112,60 @@ describe("ClaimsView", () => {
         expect.stringContaining("/octo-org/widgets/blob/") as string,
       );
       expect(claimItem(1)).toHaveTextContent("Insufficient evidence");
-      expect(screen.getByText(/1 citation in all was left out/)).toBeInTheDocument();
-      expect(screen.getByText(/You make the approval decision/)).toHaveTextContent(
-        "Each verdict covers only the evidence the reviewer could read at this commit: the diff " +
-          "and the CI checks, plus, when the repository could be read, a search of its code, its " +
-          "tests, and the functions and classes around each change. Anything under “Not checked” " +
-          "wasn't used.",
-      );
+      // The report summary states the total and the limits; the claims don't repeat them.
+      expect(screen.queryByText(/citation in all was left out/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Each verdict covers/)).not.toBeInTheDocument();
       expect(screen.getByRole("region", { name: "Not checked" })).toHaveTextContent(
         "No diff is available for a.png.",
       );
       expect(screen.getByText("Checked by claude-opus-5-5.")).toBeInTheDocument();
       expect(screen.queryByText(/None of these has been checked/)).not.toBeInTheDocument();
+    });
+
+    it("keeps the set's other notes", () => {
+      const note =
+        "1 extra assessment from the model was ignored: it repeated or didn't match a claim.";
+      const verdicts = makeVerdictSet({ notes: [...makeVerdictSet().notes, note] });
+      render(<ClaimsView state={claims} verdicts={{ kind: "loaded", verdicts, repo }} />);
+
+      expect(screen.getByText(note)).toBeInTheDocument();
+    });
+
+    it("leaves naming the model to the report summary", () => {
+      render(
+        <ClaimsView
+          state={claims}
+          verdicts={{ kind: "loaded", verdicts: makeVerdictSet(), repo }}
+          providerName="Claude Code"
+          verdictsProviderName="Claude Code"
+          summaryMode="standard"
+        />,
+      );
+
+      expect(screen.queryByText(/(Found|Checked) by/)).not.toBeInTheDocument();
+      expect(screen.queryByText("Standard review")).not.toBeInTheDocument();
+    });
+
+    it("says so in one line when different providers found and checked the claims", () => {
+      render(
+        <ClaimsView
+          state={claims}
+          verdicts={{
+            kind: "loaded",
+            verdicts: makeVerdictSet({ provider: "codex", model: "gpt-5-codex" }),
+            repo,
+          }}
+          providerName="Claude Code"
+          verdictsProviderName="Codex"
+          summaryMode="standard"
+        />,
+      );
+
+      expect(
+        screen.getByText(
+          "Claims found by Claude Code, using claude-opus-5-5; checked by Codex, using gpt-5-codex.",
+        ),
+      ).toBeInTheDocument();
     });
 
     it("names the provider and model that checked the claims", () => {
@@ -196,7 +238,6 @@ describe("ClaimsView", () => {
       render(<ClaimsView state={claims} verdicts={{ kind: "loaded", verdicts, repo }} />);
 
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      expect(screen.getByText(/Each verdict covers/)).toBeInTheDocument();
       expect(screen.getByText("Checked by claude-opus-5-5.")).toBeInTheDocument();
     });
 
