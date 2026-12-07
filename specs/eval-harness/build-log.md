@@ -12,3 +12,4 @@
 - paused ~01:55–03:21: usage limit. Resumed by heartbeat.
 - 03:21 Lead: normalize fixture to LF; security-reviewer re-check of F1–F8; Lead re-runs the full gate and re-records the demo on the fixed code.
 - 03:26 security re-check PASS (F1–F5, F8 CLOSED); new F9 LOW fixed by Lead with a test. Gate re-run on final code green; demo re-recorded and frames checked. Shipping.
+- 03:26 Shipped: PR https://github.com/sandythomas1/pr-evidence-reviewer/pull/62, demo on pr-media d6a5497. Board → Agent Review.
