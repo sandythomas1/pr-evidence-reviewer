@@ -66,3 +66,10 @@ def test_deep_review_working_copies_live_under_the_cache(tmp_path: Path) -> None
 
     assert settings.worktrees_dir == tmp_path / "cache" / "worktrees"
     assert list(tmp_path.iterdir()) == []
+
+
+def test_review_history_lives_in_its_own_data_folder_and_keeps_200(tmp_path: Path) -> None:
+    settings = Settings(data_dir=tmp_path / "data")
+
+    assert settings.history_path == tmp_path / "data" / "history" / "history.sqlite3"
+    assert settings.history_max_reviews == 200

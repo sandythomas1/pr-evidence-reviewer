@@ -73,6 +73,19 @@ class GitHubClient:
                 "GitHub returned a response in an unexpected format."
             ) from error
 
+    async def fetch_head_sha(self, ref: PullRequestRef) -> str:
+        """The pull request's current head commit: one request (`pulls/{n}`), the same error
+        mapping as `fetch_snapshot`. For "has this pull request moved since?" (#27)."""
+        try:
+            token = await asyncio.to_thread(self._token_provider)
+            async with self._open(token) as http:
+                pull = await self._get_json(http, ref, self._repo_path(ref, f"pulls/{ref.number}"))
+            return _validated_sha(pull["head"]["sha"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise GitHubUnavailableError(
+                "GitHub returned a response in an unexpected format."
+            ) from error
+
     async def _fetch_snapshot(self, ref: PullRequestRef) -> PullRequestSnapshot:
         token = await asyncio.to_thread(self._token_provider)
         async with self._open(token) as http:

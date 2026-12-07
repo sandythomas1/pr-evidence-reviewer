@@ -9,13 +9,15 @@ Safety rules this module keeps (see specs/background-jobs/plan.md):
 - Every task is strongly referenced until it ends, and its body catches `BaseException` (threat T5).
 - A failed job shows only a fixed reason; logs carry the error's type name, never its text (threat T6).
 - Each task runs in a fresh context under `review_context(job.id)`, so a caller's id never leaks in (T8).
+- `on_success` (the review history, #27) gets a succeeded job's view only after the job has settled,
+  outside the lock, so a cancelled job is never passed on. Its failure is logged and never fails the job.
 """
 
 import asyncio
 import contextvars
 import functools
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 
 from pr_evidence_reviewer.domain.claims import ClaimSet
@@ -39,6 +41,7 @@ from pr_evidence_reviewer.review.verdicts import NO_CLAIMS_NOTE
 logger = logging.getLogger(__name__)
 
 Clock = Callable[[], datetime]
+SuccessHook = Callable[[ReviewJobView], Awaitable[None]]
 
 
 class JobManager:
@@ -57,6 +60,7 @@ class JobManager:
         max_stored: int,
         ttl: timedelta,
         cancel_wait: float,
+        on_success: SuccessHook | None = None,
     ) -> None:
         if max_running < 1:
             raise ValueError("max_running must be at least 1")
@@ -70,6 +74,7 @@ class JobManager:
         self._lock = asyncio.Lock()
         self._running_slots = asyncio.Semaphore(max_running)
         self._tasks: set[asyncio.Task[None]] = set()
+        self._on_success = on_success
 
     async def start(
         self, ref: PullRequestRef, mode: ReviewMode, provider_id: str, pipeline: ReviewPipeline
@@ -148,6 +153,22 @@ class JobManager:
                 raise
             await self._settle(job, lambda now: _succeed(job, report, now))
             logger.info("Review job finished", extra={"mode": job.mode})
+            await self._hand_on(job)
+
+    async def _hand_on(self, job: Job) -> None:
+        """Pass a succeeded job's view to `on_success`. A cancel can win the settle, so the status is
+        read under the lock; the hook itself runs outside it."""
+        if self._on_success is None:
+            return
+        async with self._lock:
+            if job.status != "succeeded":
+                return
+            view = job.to_view(self._ttl)
+        try:
+            await self._on_success(view)
+        except Exception as error:
+            # Type name only: the error's text could quote the report (T6).
+            logger.warning("Review not saved to history", extra={"error": type(error).__name__})
 
     async def _execute(self, job: Job, pipeline: ReviewPipeline) -> ReviewReport:
         async with self._running_slots:

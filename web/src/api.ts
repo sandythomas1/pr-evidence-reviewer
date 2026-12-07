@@ -1,9 +1,12 @@
 import type {
   Claim,
   ClaimsResponse,
+  HeadCheck,
+  HistoryPage,
   ProviderStatus,
   PullRequestSnapshot,
   ReviewJob,
+  SavedReview,
   VerdictsResponse,
 } from "./types";
 
@@ -17,6 +20,10 @@ export class ApiError extends Error {
     this.code = code;
   }
 }
+
+/** A message safe to show the user: the runner's own words, never raw exception text. */
+export const errorMessage = (error: unknown): string =>
+  error instanceof ApiError ? error.message : "Something went wrong. Try again.";
 
 const UNREACHABLE =
   "Couldn't reach the local runner. Check that `prev serve` is still running, then try again.";
@@ -210,4 +217,53 @@ export async function cancelReview(
 ): Promise<ReviewJob> {
   const init = { method: "DELETE", headers: WRITE_HEADERS };
   return await requestJson<ReviewJob>(reviewPath(jobId), init, fetchImpl);
+}
+
+const HISTORY_PATH = "/api/history";
+
+/** A saved review's id is the id of the review that produced it, so it has the same shape. */
+function savedReviewPath(id: string, suffix = ""): string {
+  if (!JOB_ID.test(id)) throw new ApiError(BAD_REPLY, "bad_reply");
+  return `${HISTORY_PATH}/${id}${suffix}`;
+}
+
+/**
+ * A page of saved reviews, newest first. Pass the last page's next_before to get the ones older
+ * than it.
+ */
+export async function fetchHistory(
+  before: number | null = null,
+  fetchImpl: typeof fetch = fetch,
+): Promise<HistoryPage> {
+  if (before !== null && !(Number.isSafeInteger(before) && before >= 1)) {
+    throw new ApiError(BAD_REPLY, "bad_reply");
+  }
+  const path = before === null ? HISTORY_PATH : `${HISTORY_PATH}?before=${String(before)}`;
+  return await requestJson<HistoryPage>(path, { method: "GET" }, fetchImpl);
+}
+
+/** One saved review: its place in the list and its full report. */
+export async function fetchSavedReview(
+  id: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<SavedReview> {
+  return await requestJson<SavedReview>(savedReviewPath(id), { method: "GET" }, fetchImpl);
+}
+
+/** Whether the pull request has new commits since the saved review. The runner asks GitHub once. */
+export async function checkHead(id: string, fetchImpl: typeof fetch = fetch): Promise<HeadCheck> {
+  return await requestJson<HeadCheck>(savedReviewPath(id, "/head"), { method: "GET" }, fetchImpl);
+}
+
+/** Delete one saved review for good. The runner answers with no body. */
+export async function deleteSavedReview(
+  id: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const reply = await send(
+    savedReviewPath(id),
+    { method: "DELETE", headers: WRITE_HEADERS },
+    fetchImpl,
+  );
+  if (!reply.response.ok) readReply(reply);
 }

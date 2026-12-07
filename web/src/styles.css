@@ -428,3 +428,76 @@ button[aria-disabled="true"] {
 .report-summary h2 {
   margin: 0 0 0.5rem;
 }
+
+.page-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0 1.5rem;
+}
+
+/* The current page reads as selected in shape and colour, and to a screen reader by aria-current. */
+.page-nav button:not([aria-current="page"]) {
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid var(--accent);
+}
+
+.history-announcement {
+  color: var(--muted);
+}
+
+.history-announcement:empty {
+  margin: 0;
+}
+
+.history-list {
+  margin: 1rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history-list li + li {
+  margin-top: 0.5rem;
+}
+
+.history-item {
+  width: 100%;
+  padding: 0.75rem 1rem;
+  font-weight: 400;
+  text-align: left;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+.history-item:hover {
+  border-color: var(--accent);
+}
+
+.history-item-title {
+  font-weight: 600;
+}
+
+.saved-review h2 {
+  margin: 1rem 0 0.25rem;
+}
+
+.saved-review h2 code {
+  font-weight: 400;
+}
+
+.head-status {
+  margin: 0 0 0.75rem;
+}
+
+.saved-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.saved-actions .hint {
+  margin-right: 0.5rem;
+}

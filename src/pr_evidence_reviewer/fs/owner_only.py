@@ -24,6 +24,9 @@ Read (`read_owner_only`):
    Windows owner is the user and every allow ACE is for the user (`windows_is_owner_only`).
 5. At most `max_bytes + 1` bytes are read; more than `max_bytes` raises `FileTooLargeError`.
 
+Check (`check_owner_only`): steps 1-4 of the read, and no byte read. For a file another library
+opens by name itself (the review history database).
+
 A refusal raises `UnsafeFileError` with a fixed `reason` and nothing else: no path, no contents.
 """
 
@@ -168,6 +171,32 @@ def read_owner_only(path: Path, max_bytes: int) -> bytes | None:
     """The bytes of `path`, or None when it doesn't exist. Raises `UnsafeFileError` when the file or
     its folder could be read or changed by someone else, and `FileTooLargeError` over `max_bytes`.
     """
+    fd = _open_checked(path)
+    if fd is None:
+        return None
+    try:
+        data = _read_at_most(fd, max_bytes + 1)
+    finally:
+        os.close(fd)
+    if len(data) > max_bytes:
+        raise FileTooLargeError(f"over {max_bytes} bytes")
+    return data
+
+
+def check_owner_only(path: Path) -> bool:
+    """Run every check `read_owner_only` runs (steps 1-4) without reading a byte. True when the file
+    is there and owner-only, False when it doesn't exist; raises `UnsafeFileError` on a refusal.
+    For a file another library opens itself, such as the review history database."""
+    fd = _open_checked(path)
+    if fd is None:
+        return False
+    os.close(fd)
+    return True
+
+
+def _open_checked(path: Path) -> int | None:
+    """Steps 1-4 of the read: an fd for `path` whose folder, name and handle all checked out, or
+    None when the file (or its folder) doesn't exist. The caller closes the fd."""
     parent = _check_parent(path.parent)
     if parent == "missing":
         return None
@@ -193,12 +222,10 @@ def read_owner_only(path: Path, max_bytes: int) -> bytes | None:
         ):
             raise UnsafeFileError("not_regular")
         _check_owner_only(fd, opened)
-        data = _read_at_most(fd, max_bytes + 1)
-    finally:
+    except BaseException:
         os.close(fd)
-    if len(data) > max_bytes:
-        raise FileTooLargeError(f"over {max_bytes} bytes")
-    return data
+        raise
+    return fd
 
 
 def remove_stale_temp(directory: Path, prefix: str, older_than: float) -> int:

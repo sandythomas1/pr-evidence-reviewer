@@ -1,21 +1,34 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  ApiError,
   cancelReview as cancelReviewJob,
+  checkHead as checkSavedHead,
+  deleteSavedReview as deleteSaved,
+  errorMessage,
+  fetchHistory,
   fetchProviders,
   fetchReview,
+  fetchSavedReview,
   newReviewId as makeReviewId,
   startReview as startReviewJob,
 } from "./api";
-import { ClaimsView } from "./components/ClaimsView";
+import { HistoryPage } from "./components/HistoryPage";
 import { PrLinkForm } from "./components/PrLinkForm";
 import { defaultProvider, ProviderSelect, type ProvidersState } from "./components/ProviderSelect";
-import { ReportSummary } from "./components/ReportSummary";
+import { ReportView } from "./components/ReportView";
 import { ReviewProgress, stepLabel } from "./components/ReviewProgress";
-import { SnapshotView } from "./components/SnapshotView";
 import { verdictCounts } from "./components/VerdictView";
 import { isActive, POLL_INTERVAL_MS, pollReview } from "./reviewPolling";
-import type { ProviderStatus, ReviewJob, ReviewReport } from "./types";
+import type {
+  HeadCheck,
+  HistoryPage as HistoryPageData,
+  ProviderStatus,
+  ReviewJob,
+  ReviewReport,
+  SavedReview,
+} from "./types";
+
+/** The page is either starting and following a review, or looking through saved ones. */
+type Page = "review" | "history";
 
 type State =
   | { kind: "idle" }
@@ -37,10 +50,12 @@ interface Props {
   loadProviders?: () => Promise<ProviderStatus[]>;
   newReviewId?: () => string;
   pollIntervalMs?: number;
+  loadHistory?: (before: number | null) => Promise<HistoryPageData>;
+  loadSavedReview?: (id: string) => Promise<SavedReview>;
+  checkHead?: (id: string) => Promise<HeadCheck>;
+  deleteSavedReview?: (id: string) => Promise<void>;
+  confirm?: (message: string) => boolean;
 }
-
-const errorMessage = (error: unknown) =>
-  error instanceof ApiError ? error.message : "Something went wrong. Try again.";
 
 const NO_REPORT = "The review finished, but its report couldn't be read. Try again.";
 
@@ -80,45 +95,6 @@ function announcement(state: State): string {
   return "";
 }
 
-function providerName(providers: ProvidersState, providerId: string | null): string | null {
-  if (providers.kind !== "loaded" || providerId === null) return null;
-  return providers.providers.find((provider) => provider.id === providerId)?.name ?? null;
-}
-
-function Report({
-  job,
-  report,
-  providers,
-  headingRef,
-}: {
-  job: ReviewJob;
-  report: ReviewReport;
-  providers: ProvidersState;
-  headingRef: RefObject<HTMLHeadingElement | null>;
-}) {
-  const { snapshot, claims, verdicts } = report;
-  const checkedBy = providerName(providers, verdicts.provider ?? claims.provider);
-  return (
-    <>
-      <ReportSummary
-        report={report}
-        mode={job.mode}
-        providerName={checkedBy}
-        headingRef={headingRef}
-      />
-      <SnapshotView snapshot={snapshot} />
-      {/* Every citation refers to the commit the verdicts were checked at: this snapshot's. */}
-      <ClaimsView
-        state={{ kind: "loaded", claims }}
-        verdicts={{ kind: "loaded", verdicts, repo: snapshot.ref }}
-        providerName={providerName(providers, claims.provider)}
-        verdictsProviderName={providerName(providers, verdicts.provider)}
-        summaryMode={job.mode}
-      />
-    </>
-  );
-}
-
 export function App({
   startReview = startReviewJob,
   loadReview = fetchReview,
@@ -126,7 +102,16 @@ export function App({
   loadProviders = fetchProviders,
   newReviewId = makeReviewId,
   pollIntervalMs = POLL_INTERVAL_MS,
+  loadHistory = fetchHistory,
+  loadSavedReview = fetchSavedReview,
+  checkHead = checkSavedHead,
+  deleteSavedReview = deleteSaved,
+  confirm,
 }: Props) {
+  const [page, setPage] = useState<Page>("review");
+  // Bumped by every press of "Saved reviews", which always opens the list, even from a saved review.
+  const [historyVisit, setHistoryVisit] = useState(0);
+  const [prUrl, setPrUrl] = useState("");
   const [state, setState] = useState<State>({ kind: "idle" });
   const [providers, setProviders] = useState<ProvidersState>({ kind: "loading" });
   const [providerId, setProviderId] = useState<string | null>(null);
@@ -138,6 +123,9 @@ export function App({
   const wasActive = useRef(false);
   const outcomeRef = useRef<HTMLDivElement>(null);
   const summaryHeadingRef = useRef<HTMLHeadingElement>(null);
+  const prLinkRef = useRef<HTMLInputElement>(null);
+  // Set by "Review again", whose button goes away with the saved review it was on.
+  const focusPrLink = useRef(false);
   const jobStatus = state.kind === "job" ? state.job.status : null;
 
   useEffect(() => {
@@ -165,6 +153,12 @@ export function App({
     },
     [],
   );
+
+  useEffect(() => {
+    if (page !== "review" || !focusPrLink.current) return;
+    focusPrLink.current = false;
+    prLinkRef.current?.focus();
+  }, [page]);
 
   function halt() {
     stopPolling.current?.();
@@ -206,7 +200,7 @@ export function App({
     });
   }
 
-  async function start(prUrl: string) {
+  async function start(link: string) {
     halt();
     session.current += 1;
     const run = session.current;
@@ -216,7 +210,7 @@ export function App({
     let job: ReviewJob;
     try {
       // One review id ties the runner's log lines for this review together.
-      job = await startReview(prUrl, chosenProvider, newReviewId());
+      job = await startReview(link, chosenProvider, newReviewId());
     } catch (error) {
       if (run === session.current) setState({ kind: "error", message: errorMessage(error) });
       return;
@@ -249,6 +243,14 @@ export function App({
     state.kind === "starting" ||
     (state.kind === "job" && isActive(state.job) && state.problem === null);
 
+  function reviewAgain(url: string) {
+    if (busy) return;
+    setPrUrl(url);
+    focusPrLink.current = true;
+    setPage("review");
+    void start(url);
+  }
+
   return (
     <main>
       <h1>PR Evidence Reviewer</h1>
@@ -256,62 +258,102 @@ export function App({
         Checks what a pull request says it does against its diff, tests, and CI. You make the
         approval decision.
       </p>
-      <PrLinkForm
-        busy={busy}
-        onSubmit={(prUrl) => {
-          if (!busy) void start(prUrl);
-        }}
-      />
-      <ProviderSelect
-        state={providers}
-        selected={providerId}
-        disabled={busy}
-        onChange={setProviderId}
-      />
-      <p className="visually-hidden" role="status" aria-live="polite">
-        {announcement(state)}
-      </p>
-      {state.kind === "error" && (
-        <div className="error" role="alert">
-          {state.message}
-        </div>
+      <nav className="page-nav" aria-label="Pages">
+        <button
+          type="button"
+          aria-current={page === "review" ? "page" : undefined}
+          onClick={() => {
+            setPage("review");
+          }}
+        >
+          New review
+        </button>
+        <button
+          type="button"
+          aria-current={page === "history" ? "page" : undefined}
+          onClick={() => {
+            setPage("history");
+            setHistoryVisit((visit) => visit + 1);
+          }}
+        >
+          Saved reviews
+        </button>
+      </nav>
+      {page === "history" && (
+        <HistoryPage
+          key={historyVisit}
+          providers={providers}
+          busy={busy}
+          onReviewAgain={reviewAgain}
+          loadHistory={loadHistory}
+          loadSavedReview={loadSavedReview}
+          checkHead={checkHead}
+          deleteSavedReview={deleteSavedReview}
+          confirm={confirm}
+        />
       )}
-      {state.kind === "job" && (
-        <>
-          {state.job.status !== "succeeded" && (
-            <ReviewProgress
-              job={state.job}
-              canCancel={state.problem === null}
-              cancelling={state.cancelling}
-              onCancel={() => {
-                void cancel(state.job.id);
-              }}
-              outcomeRef={outcomeRef}
-              onCancelFocus={(focused) => {
-                cancelFocused.current = focused;
-              }}
-            />
-          )}
-          {state.problem !== null && (
-            <div className="error" role="alert">
-              {state.problem}
-            </div>
-          )}
-          {state.job.status === "succeeded" &&
-            (state.job.report ? (
-              <Report
+      {/* Hidden rather than removed, so a review keeps running and being followed meanwhile. */}
+      <div hidden={page !== "review"}>
+        <PrLinkForm
+          busy={busy}
+          value={prUrl}
+          onChange={setPrUrl}
+          inputRef={prLinkRef}
+          onSubmit={(prUrl) => {
+            if (!busy) void start(prUrl);
+          }}
+        />
+        <ProviderSelect
+          state={providers}
+          selected={providerId}
+          disabled={busy}
+          onChange={setProviderId}
+        />
+        <p className="visually-hidden" role="status" aria-live="polite">
+          {announcement(state)}
+        </p>
+        {state.kind === "error" && (
+          <div className="error" role="alert">
+            {state.message}
+          </div>
+        )}
+        {state.kind === "job" && (
+          <>
+            {state.job.status !== "succeeded" && (
+              <ReviewProgress
                 job={state.job}
-                report={state.job.report}
-                providers={providers}
-                headingRef={summaryHeadingRef}
+                canCancel={state.problem === null}
+                cancelling={state.cancelling}
+                onCancel={() => {
+                  void cancel(state.job.id);
+                }}
+                outcomeRef={outcomeRef}
+                onCancelFocus={(focused) => {
+                  cancelFocused.current = focused;
+                }}
               />
-            ) : (
+            )}
+            {state.problem !== null && (
               <div className="error" role="alert">
-                {NO_REPORT}
+                {state.problem}
               </div>
-            ))}
-        </>
-      )}
+            )}
+            {state.job.status === "succeeded" &&
+              (state.job.report ? (
+                <ReportView
+                  report={state.job.report}
+                  mode={state.job.mode}
+                  providers={providers}
+                  headingRef={summaryHeadingRef}
+                />
+              ) : (
+                <div className="error" role="alert">
+                  {NO_REPORT}
+                </div>
+              ))}
+          </>
+        )}
+      </div>
     </main>
   );
 }

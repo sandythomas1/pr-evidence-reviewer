@@ -1,10 +1,12 @@
 import type {
   ClaimSet,
   CodeCitation,
+  HistoryItem,
   ProviderStatus,
   PullRequestSnapshot,
   ReviewJob,
   ReviewStep,
+  SavedReview,
   StepName,
   StepStatus,
   VerdictSet,
@@ -242,4 +244,37 @@ export function makeSucceededJob(overrides: Partial<ReviewJob> = {}): ReviewJob 
     expires_at: "2026-12-07T02:02:00Z",
     ...overrides,
   });
+}
+
+export const OTHER_HEAD_SHA = "c".repeat(40);
+
+/** One saved review in the list: the usual pull request, checked at HEAD_SHA. */
+export function makeHistoryItem(overrides: Partial<HistoryItem> = {}): HistoryItem {
+  return {
+    id: JOB_ID,
+    pr: { owner: "octo-org", repo: "widgets", number: 42 },
+    title: "Add retry to the upload client",
+    head_sha: HEAD_SHA,
+    mode: "standard",
+    provider: "claude_code",
+    model: "claude-opus-5-5",
+    started_at: "2026-12-07T01:00:01Z",
+    finished_at: "2026-12-07T01:02:00Z",
+    tally: {
+      claims: 2,
+      supported: 1,
+      contradicted: 0,
+      insufficient_evidence: 1,
+      analysis_failed: 0,
+    },
+    ...overrides,
+  };
+}
+
+/** A saved review with the usual report, matching makeHistoryItem's tally. */
+export function makeSavedReview(item: HistoryItem = makeHistoryItem()): SavedReview {
+  return {
+    item,
+    report: { snapshot: makeSnapshot(), claims: makeClaimSet(), verdicts: makeVerdictSet() },
+  };
 }

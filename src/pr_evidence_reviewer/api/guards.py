@@ -11,7 +11,8 @@
 The peer is `request.client.host` as the server saw it. `prev serve` runs uvicorn with
 `proxy_headers=False`, so `X-Forwarded-For` can't rewrite it. A missing or non-IP peer is refused.
 Every refusal is a `CrossSiteRequestError` → 403 with the guarded area's fixed message (`CROSS_SITE`
-for keys, `REVIEWS_CROSS_SITE` for review jobs), and the request is never quoted.
+for keys, `REVIEWS_CROSS_SITE` for review jobs, `HISTORY_CROSS_SITE` for saved reviews), and the
+request is never quoted.
 """
 
 import ipaddress
@@ -30,6 +31,10 @@ CROSS_SITE = (
 REVIEWS_CROSS_SITE = (
     "Reviews can only be started, checked or cancelled from the reviewer's own page on this "
     "computer. Open the reviewer at its address and try again."
+)
+HISTORY_CROSS_SITE = (
+    "Saved reviews can only be viewed or deleted from the reviewer's own page on this computer. "
+    "Open the reviewer at its address and try again."
 )
 WRITE_HEADER = "X-Requested-With"
 WRITE_HEADER_VALUE = "prev"
@@ -68,6 +73,8 @@ require_local_peer = local_peer_guard(CROSS_SITE)
 require_local_write = local_write_guard(CROSS_SITE)
 require_reviews_peer = local_peer_guard(REVIEWS_CROSS_SITE)
 require_reviews_write = local_write_guard(REVIEWS_CROSS_SITE)
+require_history_peer = local_peer_guard(HISTORY_CROSS_SITE)
+require_history_write = local_write_guard(HISTORY_CROSS_SITE)
 
 
 def expected_origins(settings: Settings) -> frozenset[str]:

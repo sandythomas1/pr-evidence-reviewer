@@ -27,6 +27,8 @@ DEFAULT_REVIEW_JOBS_MAX_RUNNING = 2
 DEFAULT_REVIEW_JOBS_MAX_STORED = 50
 DEFAULT_REVIEW_JOBS_TTL = timedelta(hours=1)
 DEFAULT_REVIEW_JOBS_CANCEL_WAIT_SECONDS = 15.0
+# Local review history (#27): how many finished reviews are kept before the oldest are removed.
+DEFAULT_HISTORY_MAX_REVIEWS = 200
 
 
 def _default_web_dist() -> Path:
@@ -66,11 +68,18 @@ class Settings:
     review_jobs_max_stored: int = DEFAULT_REVIEW_JOBS_MAX_STORED
     review_jobs_ttl: timedelta = DEFAULT_REVIEW_JOBS_TTL
     review_jobs_cancel_wait_seconds: float = DEFAULT_REVIEW_JOBS_CANCEL_WAIT_SECONDS
+    history_max_reviews: int = DEFAULT_HISTORY_MAX_REVIEWS
 
     @property
     def packets_dir(self) -> Path:
         """Stored evidence packets (`prev cache clear --packets` deletes them)."""
         return self.data_dir / "packets"
+
+    @property
+    def history_path(self) -> Path:
+        """Saved reviews (#27). In an owner-only folder of its own, so SQLite's journal file, made
+        next to the database, is owner-only too."""
+        return self.data_dir / "history" / "history.sqlite3"
 
     @property
     def worktrees_dir(self) -> Path:

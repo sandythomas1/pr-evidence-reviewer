@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { HEAD_SHA, makeCodeCitation, makeVerdictSet } from "../test/fixtures";
 import type { ClaimVerdict, DiffCitation } from "../types";
-import { ClaimVerdictView, StatusBadge, citationUrl } from "./VerdictView";
+import { ClaimVerdictView, StatusBadge, citationUrl, tallyCounts } from "./VerdictView";
 
 const REPO = { owner: "octo-org", repo: "widgets", number: 42 };
 const cite = (path: string, start: number, end = start): DiffCitation => ({
@@ -254,5 +254,31 @@ describe("review mode label", () => {
     expect(container.querySelector(".mode-label")).toBeNull();
     expect(screen.queryByText(/turbo/)).not.toBeInTheDocument();
     expect(screen.getByText("Supported", { exact: false })).toHaveTextContent("✓ Supported");
+  });
+});
+
+describe("tallyCounts", () => {
+  it("names each count in the same words and order as the report", () => {
+    expect(
+      tallyCounts({
+        claims: 4,
+        supported: 1,
+        contradicted: 1,
+        insufficient_evidence: 1,
+        analysis_failed: 1,
+      }),
+    ).toBe("1 supported, 1 contradicted, 1 insufficient evidence, 1 analysis failed");
+  });
+
+  it("leaves out the statuses no claim has", () => {
+    expect(
+      tallyCounts({
+        claims: 3,
+        supported: 0,
+        contradicted: 2,
+        insufficient_evidence: 0,
+        analysis_failed: 1,
+      }),
+    ).toBe("2 contradicted, 1 analysis failed");
   });
 });

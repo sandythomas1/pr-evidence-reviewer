@@ -1,19 +1,28 @@
 import {
   ApiError,
   cancelReview,
+  checkHead,
+  deleteSavedReview,
+  errorMessage,
   fetchClaims,
+  fetchHistory,
   fetchProviders,
   fetchReview,
+  fetchSavedReview,
   fetchSnapshot,
   fetchVerdicts,
   newReviewId,
   startReview,
 } from "./api";
 import {
+  HEAD_SHA,
   JOB_ID,
+  OTHER_HEAD_SHA,
   makeClaimSet,
+  makeHistoryItem,
   makeJob,
   makeProviders,
+  makeSavedReview,
   makeSnapshot,
   makeVerdictSet,
 } from "./test/fixtures";
@@ -371,6 +380,125 @@ describe("cancelReview", () => {
     const fetchImpl = vi.fn();
 
     await expect(cancelReview("not-an-id", fetchImpl)).rejects.toBeInstanceOf(ApiError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("errorMessage", () => {
+  it("shows the runner's message, and never raw exception text", () => {
+    expect(errorMessage(new ApiError("Saved reviews can't be shown right now.", "x"))).toBe(
+      "Saved reviews can't be shown right now.",
+    );
+    expect(errorMessage(new Error("TypeError: secret internals"))).toBe(
+      "Something went wrong. Try again.",
+    );
+  });
+});
+
+const BAD_IDS = ["", "ABCDEF0123456789ABCDEF0123456789", `${JOB_ID}/../x`, "0".repeat(31), "x"];
+
+describe("fetchHistory", () => {
+  it("reads the newest saved reviews", async () => {
+    const page = { items: [makeHistoryItem()], next_before: 7 };
+    const fetchImpl = respond(200, page);
+
+    await expect(fetchHistory(null, fetchImpl)).resolves.toEqual(page);
+    expect(fetchImpl).toHaveBeenCalledWith("/api/history", { method: "GET" });
+  });
+
+  it("asks for the reviews older than the cursor", async () => {
+    const fetchImpl = respond(200, { items: [], next_before: null });
+
+    await fetchHistory(7, fetchImpl);
+
+    expect(fetchImpl).toHaveBeenCalledWith("/api/history?before=7", { method: "GET" });
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])(
+    "refuses the cursor %j without calling the runner",
+    async (before) => {
+      const fetchImpl = vi.fn();
+
+      await expect(fetchHistory(before, fetchImpl)).rejects.toBeInstanceOf(ApiError);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    },
+  );
+
+  it("surfaces the runner's message when saved reviews aren't available", async () => {
+    const message =
+      "Saved reviews can't be shown: they were saved by a newer version of the reviewer. Update the reviewer to see them.";
+    const fetchImpl = respond(503, { error: { code: "history_unavailable", message } });
+
+    const error: unknown = await fetchHistory(null, fetchImpl).catch((e: unknown) => e);
+
+    expect((error as ApiError).message).toBe(message);
+    expect((error as ApiError).code).toBe("history_unavailable");
+  });
+});
+
+describe("fetchSavedReview", () => {
+  it("reads the saved review by its id", async () => {
+    const saved = makeSavedReview();
+    const fetchImpl = respond(200, saved);
+
+    await expect(fetchSavedReview(JOB_ID, fetchImpl)).resolves.toEqual(saved);
+    expect(fetchImpl).toHaveBeenCalledWith(`/api/history/${JOB_ID}`, { method: "GET" });
+  });
+
+  it.each(BAD_IDS)("refuses the id %j without calling the runner", async (id) => {
+    const fetchImpl = vi.fn();
+
+    await expect(fetchSavedReview(id, fetchImpl)).rejects.toBeInstanceOf(ApiError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("surfaces the not-found message", async () => {
+    const message = "That saved review wasn't found. It may have been deleted.";
+    const fetchImpl = respond(404, { error: { code: "saved_review_not_found", message } });
+
+    await expect(fetchSavedReview(JOB_ID, fetchImpl)).rejects.toThrow(message);
+  });
+});
+
+describe("checkHead", () => {
+  it("asks whether the pull request has moved since the saved review", async () => {
+    const check = { stored_head: HEAD_SHA, current_head: OTHER_HEAD_SHA, moved: true };
+    const fetchImpl = respond(200, check);
+
+    await expect(checkHead(JOB_ID, fetchImpl)).resolves.toEqual(check);
+    expect(fetchImpl).toHaveBeenCalledWith(`/api/history/${JOB_ID}/head`, { method: "GET" });
+  });
+
+  it.each(BAD_IDS)("refuses the id %j without calling the runner", async (id) => {
+    const fetchImpl = vi.fn();
+
+    await expect(checkHead(id, fetchImpl)).rejects.toBeInstanceOf(ApiError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("deleteSavedReview", () => {
+  it("deletes the saved review with the write header and accepts an empty reply", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(new Response(null, { status: 204 })));
+
+    await expect(deleteSavedReview(JOB_ID, fetchImpl)).resolves.toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledWith(`/api/history/${JOB_ID}`, {
+      method: "DELETE",
+      headers: { "X-Requested-With": "prev" },
+    });
+  });
+
+  it("surfaces the runner's refusal", async () => {
+    const message = "That saved review wasn't found. It may have been deleted.";
+    const fetchImpl = respond(404, { error: { code: "saved_review_not_found", message } });
+
+    await expect(deleteSavedReview(JOB_ID, fetchImpl)).rejects.toThrow(message);
+  });
+
+  it.each(BAD_IDS)("refuses the id %j without calling the runner", async (id) => {
+    const fetchImpl = vi.fn();
+
+    await expect(deleteSavedReview(id, fetchImpl)).rejects.toBeInstanceOf(ApiError);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

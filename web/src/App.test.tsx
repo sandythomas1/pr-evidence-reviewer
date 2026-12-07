@@ -8,14 +8,22 @@ import {
   PROVIDER_FAILURE_NOTE,
   makeClaimSet,
   makeFailedVerdictSet,
+  makeHistoryItem,
   makeJob,
   makeProviders,
+  makeSavedReview,
   makeSnapshot,
   makeSteps,
   makeSucceededJob,
   makeVerdictSet,
 } from "./test/fixtures";
-import type { ProviderStatus, ReviewJob } from "./types";
+import type {
+  HeadCheck,
+  HistoryPage as HistoryPageData,
+  ProviderStatus,
+  ReviewJob,
+  SavedReview,
+} from "./types";
 
 const LINK = "https://github.com/octo-org/widgets/pull/42";
 const UNREACHABLE =
@@ -61,6 +69,9 @@ interface Overrides {
   cancelReview?: (jobId: string) => Promise<ReviewJob>;
   loadProviders?: () => Promise<ProviderStatus[]>;
   newReviewId?: () => string;
+  loadHistory?: (before: number | null) => Promise<HistoryPageData>;
+  loadSavedReview?: (id: string) => Promise<SavedReview>;
+  checkHead?: (id: string) => Promise<HeadCheck>;
 }
 
 async function renderApp(overrides: Overrides = {}) {
@@ -69,6 +80,9 @@ async function renderApp(overrides: Overrides = {}) {
     startReview: vi.fn(() => Promise.resolve(makeJob())),
     loadReview: vi.fn(never),
     cancelReview: vi.fn(never),
+    loadHistory: vi.fn(() => Promise.resolve({ items: [makeHistoryItem()], next_before: null })),
+    loadSavedReview: vi.fn(() => Promise.resolve(makeSavedReview())),
+    checkHead: vi.fn(() => new Promise<HeadCheck>(() => undefined)),
     ...overrides,
   };
   const view = render(<App {...props} />);
@@ -126,6 +140,10 @@ describe("App: starting a review", () => {
     render(<App loadProviders={providers} startReview={startReview} loadReview={never} />);
     await screen.findByLabelText("Model provider");
 
+    // The two page buttons come first, then the link field.
+    await user.tab();
+    expect(screen.getByRole("button", { name: "New review" })).toHaveFocus();
+    await user.tab();
     await user.tab();
     expect(screen.getByLabelText("Pull request link")).toHaveFocus();
     await user.keyboard(`${LINK}{Enter}`);
@@ -618,5 +636,121 @@ describe("App: the report", () => {
     await submit();
 
     expect(screen.getByRole("alert")).toHaveTextContent("its report couldn't be read");
+  });
+});
+
+describe("App: saved reviews", () => {
+  const pageButton = (name: string) =>
+    within(screen.getByRole("navigation", { name: "Pages" })).getByRole("button", { name });
+  const linkField = () => screen.queryByRole("textbox", { name: "Pull request link" });
+
+  async function openSavedReviews() {
+    fireEvent.click(pageButton("Saved reviews"));
+    await advance();
+  }
+
+  async function openSaved() {
+    await openSavedReviews();
+    fireEvent.click(screen.getByRole("button", { name: /^octo-org\/widgets #42/ }));
+    await advance();
+  }
+
+  it("switches between the two pages, marking the current one", async () => {
+    const { props } = await renderApp();
+
+    expect(pageButton("New review")).toHaveAttribute("aria-current", "page");
+    expect(pageButton("Saved reviews")).not.toHaveAttribute("aria-current");
+    expect(props.loadHistory).not.toHaveBeenCalled();
+
+    await openSavedReviews();
+
+    expect(pageButton("Saved reviews")).toHaveAttribute("aria-current", "page");
+    expect(pageButton("New review")).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("heading", { level: 2, name: "Saved reviews" })).toBeInTheDocument();
+    expect(linkField()).not.toBeInTheDocument();
+    expect(props.loadHistory).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(pageButton("New review"));
+
+    expect(linkField()).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Saved reviews" })).not.toBeInTheDocument();
+  });
+
+  it("keeps following a running review while saved reviews are open", async () => {
+    const loadReview = replies(
+      running({ steps: makeSteps(["done", "running", "pending", "pending"]) }),
+    );
+    await renderApp({ loadReview, startReview: () => Promise.resolve(running()) });
+    await submit();
+
+    await openSavedReviews();
+    expect(screen.queryByRole("region", { name: "Review progress" })).not.toBeInTheDocument();
+    await advance(1000);
+    expect(loadReview).toHaveBeenCalledWith(JOB_ID);
+
+    fireEvent.click(pageButton("New review"));
+    expect(steps()[1]).toContain("Find the claims: In progress");
+    expect(screen.getByRole("button", { name: "Reviewing…" })).toBeDisabled();
+  });
+
+  it("reviews a saved pull request again, with its link in the field, and shows the progress", async () => {
+    const startReview = vi.fn(() => Promise.resolve(running()));
+    await renderApp({ startReview });
+    // The field holds another link, typed but never reviewed.
+    fireEvent.change(screen.getByLabelText("Pull request link"), {
+      target: { value: "https://github.com/acme/shop/pull/7" },
+    });
+    await openSaved();
+
+    fireEvent.click(screen.getByRole("button", { name: "Review again" }));
+    await advance();
+
+    expect(startReview).toHaveBeenCalledWith(LINK, "claude_code", expect.any(String));
+    expect(pageButton("New review")).toHaveAttribute("aria-current", "page");
+    const field = screen.getByLabelText("Pull request link");
+    expect(field).toHaveValue(LINK);
+    expect(field).toHaveFocus();
+    expect(progress()).toBeVisible();
+    expect(screen.queryByRole("heading", { name: /^Saved review of/ })).not.toBeInTheDocument();
+  });
+
+  it("drops a link-shape error once Review again fills in the link", async () => {
+    await renderApp({ startReview: vi.fn(() => Promise.resolve(running())) });
+    await submit("https://github.com/octo-org");
+    expect(screen.getByLabelText("Pull request link")).toHaveAttribute("aria-invalid", "true");
+    await openSaved();
+
+    fireEvent.click(screen.getByRole("button", { name: "Review again" }));
+    await advance();
+
+    const field = screen.getByLabelText("Pull request link");
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(
+      screen.queryByText(/doesn't look like a GitHub pull request link/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("returns to the list from an open saved review with the Saved reviews button", async () => {
+    const { props } = await renderApp();
+    await openSaved();
+    expect(screen.getByRole("heading", { name: /^Saved review of/ })).toBeInTheDocument();
+
+    fireEvent.click(pageButton("Saved reviews"));
+    await advance();
+
+    expect(screen.queryByRole("heading", { name: /^Saved review of/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Saved reviews" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^octo-org\/widgets #42/ })).toBeInTheDocument();
+    expect(props.loadHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it("won't review again while another review is running", async () => {
+    await renderApp({ startReview: () => Promise.resolve(running()) });
+    await submit();
+    await openSaved();
+
+    const button = screen.getByRole("button", { name: "Review again" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription("A review is already running.");
   });
 });

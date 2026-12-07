@@ -180,3 +180,44 @@ export interface ReviewJob {
   finished_at: string | null;
   expires_at: string | null;
 }
+
+/** Mirrors pr_evidence_reviewer.history.models: how many claims got each verdict. */
+export interface VerdictTally {
+  claims: number;
+  supported: number;
+  contradicted: number;
+  insufficient_evidence: number;
+  analysis_failed: number;
+}
+
+/** One saved review in the list. head_sha is the full commit id; the page shortens it. */
+export interface HistoryItem {
+  id: string;
+  pr: PullRequestRef;
+  title: string;
+  head_sha: string;
+  mode: ReviewMode;
+  provider: string;
+  model: string | null;
+  started_at: string | null;
+  finished_at: string;
+  tally: VerdictTally;
+}
+
+/** A page of saved reviews, newest first. next_before asks for the older ones, when there are any. */
+export interface HistoryPage {
+  items: HistoryItem[];
+  next_before: number | null;
+}
+
+export interface SavedReview {
+  item: HistoryItem;
+  report: ReviewReport;
+}
+
+/** Whether the pull request's head commit has moved since the saved review. */
+export interface HeadCheck {
+  stored_head: string;
+  current_head: string;
+  moved: boolean;
+}

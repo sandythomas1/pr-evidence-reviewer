@@ -338,7 +338,12 @@ test.describe("report-ui", () => {
     await caption(page, "AC5 · Keyboard only, screen-reader updates, states in words", CAPTION_MS);
     await expect(page.getByLabel("Model provider")).toHaveValue("fake");
 
-    // Keyboard only: the link field is the first stop, Enter submits.
+    // Keyboard only: the two page buttons come first, then the link field; Enter submits.
+    const pages = page.getByRole("navigation", { name: "Pages" });
+    await page.keyboard.press("Tab");
+    await expect(pages.getByRole("button", { name: "New review" })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(pages.getByRole("button", { name: "Saved reviews" })).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(page.getByLabel("Pull request link")).toBeFocused();
     await page.keyboard.type(PR_URL);

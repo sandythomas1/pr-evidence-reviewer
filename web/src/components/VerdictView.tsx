@@ -8,6 +8,7 @@ import type {
   PullRequestRef,
   ReviewMode,
   VerdictSet,
+  VerdictTally,
 } from "../types";
 import { checkOutcome } from "./SnapshotView";
 
@@ -56,10 +57,11 @@ export const STATUS_ORDER: ClaimStatus[] = [
 ];
 
 /** The runner may be newer than this page; a status it doesn't know shows as analysis failed. */
+const knownStatus = (status: ClaimStatus): ClaimStatus =>
+  Object.hasOwn(STATUS_DISPLAY, status) ? status : "analysis_failed";
+
 function statusDisplay(status: ClaimStatus) {
-  return Object.hasOwn(STATUS_DISPLAY, status)
-    ? STATUS_DISPLAY[status]
-    : STATUS_DISPLAY.analysis_failed;
+  return STATUS_DISPLAY[knownStatus(status)];
 }
 
 export const statusLabel = (status: ClaimStatus) => statusDisplay(status).label;
@@ -72,22 +74,33 @@ export function noneAssessed(claims: Claim[], set: VerdictSet): boolean {
   });
 }
 
+/** For example "1 supported, 1 insufficient evidence": each status some claim has, in order. */
+export function tallyCounts(tally: VerdictTally): string {
+  return STATUS_ORDER.map((status) => {
+    const count = tally[status];
+    return count ? `${String(count)} ${statusLabel(status).toLowerCase()}` : null;
+  })
+    .filter((part) => part !== null)
+    .join(", ");
+}
+
 /**
  * Verdict counts over the claims, for example "1 supported, 1 insufficient evidence". A claim the
  * model returned no verdict for counts as analysis failed, as it's shown.
  */
 export function verdictCounts(claims: Claim[], set: VerdictSet): string {
-  const labels = claims.map((claim) => {
+  const tally: VerdictTally = {
+    claims: claims.length,
+    supported: 0,
+    contradicted: 0,
+    insufficient_evidence: 0,
+    analysis_failed: 0,
+  };
+  for (const claim of claims) {
     const verdict = set.verdicts.find((item) => item.claim_id === claim.id);
-    return statusLabel(verdict ? verdict.status : "analysis_failed");
-  });
-  return STATUS_ORDER.map((status) => {
-    const label = statusLabel(status);
-    const count = labels.filter((item) => item === label).length;
-    return count ? `${String(count)} ${label.toLowerCase()}` : null;
-  })
-    .filter((part) => part !== null)
-    .join(", ");
+    tally[knownStatus(verdict ? verdict.status : "analysis_failed")] += 1;
+  }
+  return tallyCounts(tally);
 }
 
 /** For example "1 citation was left out because it couldn't be confirmed against …". */
