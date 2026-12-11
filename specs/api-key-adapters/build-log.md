@@ -96,3 +96,16 @@ startup flags, provider status copy shown in the picker.
 - review.md written: no open blocking finding.
 
 ## Phase 6: Ship
+- Committed a7d09db on feature/22-api-key-adapters, pushed. Demo published to pr-media 5bfabc8.
+  GIF: https://github.com/sandythomas1/pr-evidence-reviewer/blob/5bfabc87aac667c7175a8023b3c96b527cddd4e8/api-key-adapters/api-key-adapters.gif?raw=true
+- PR #68 → dev (non-draft, standing rule). Board: #22 → Agent Review. Follow-up #67 filed (E1).
+- CI: the Web UI job fails exactly as on dev b90cc3e (pre-existing #53). Waiting on the Python jobs.
+
+## Phase 7: Learn
+- Lessons appended: "A pick-only server rule is bypassed by a UI that preselects by id"; "Agent cleanup by
+  command-line match can kill the user's own server".
+- Routing review: all 5 roles added value. The security threat model drove 3 HIGH design fixes before any code;
+  the UX review turned QA's D1–D3 into exact wording. No wasted spawn. A miss: QA's 40-turn limit was too small for
+  e2e + GIF + the full suite; split those across two dispatches next time.
+- Roster: architect, security-reviewer (threat model, audit, re-audit), implementer (batch 1, batch 2, fix round),
+  qa-tester (2 passes), ux-language-advocate (review, re-check). Dispatches: 11 (5 spawns + 6 continuations).

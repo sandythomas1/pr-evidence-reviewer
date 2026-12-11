@@ -1,6 +1,6 @@
 # Tasks: API-key adapters for Anthropic, OpenAI and Gemini (#22)
 
-> **Phase:** Tasks · **Status:** draft · **Date:** 2026-12-10 · Architect
+> **Phase:** Tasks · **Status:** done · **Date:** 2026-12-10 · Architect
 > Test-first: each task writes its failing tests, then the code. Gate per task: `uv run pytest <touched tests> -q`,
 > `uv run ruff check . && uv run black --check . && uv run mypy`. Agents read the cited `plan.md` sections plus Summary.
 > All HTTP through `httpx.MockTransport`; fake `clock`/`sleep`/`rng`; test keys built from pieces at runtime; every
