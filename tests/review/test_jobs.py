@@ -11,7 +11,10 @@ from pr_evidence_reviewer.domain.pull_request import PullRequestRef, parse_pull_
 from pr_evidence_reviewer.domain.verdicts import VerdictSet
 from pr_evidence_reviewer.errors import (
     GitHubNotFoundError,
+    ProviderFailedError,
+    ProviderInvalidOutputError,
     ProviderTimeoutError,
+    ProviderUnavailableError,
     ReviewerError,
     ReviewInProgressError,
     ReviewJobsFullError,
@@ -493,3 +496,73 @@ def test_active_jobs_lists_only_queued_and_running_jobs() -> None:
 def test_the_store_refuses_nonsense_bounds(max_stored: int, ttl: timedelta) -> None:
     with pytest.raises(ValueError, match="must be"):
         JobStore(clock=FakeClock(), max_stored=max_stored, ttl=ttl)
+
+
+# --- api-key-adapters fix round 1, B1: an adapter's own fixed copy reaches the job -------------
+
+ADAPTER_COPY = (
+    "Anthropic didn't accept the saved API key. Save a new key from the Anthropic Console, or "
+    "restart the reviewer if you've fixed this one."
+)
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [
+        ProviderUnavailableError,
+        ProviderTimeoutError,
+        ProviderInvalidOutputError,
+        ProviderFailedError,
+    ],
+)
+def test_a_model_error_built_from_fixed_copy_shows_its_own_message(
+    error_type: type[ReviewerError],
+) -> None:
+    failure = failure_for("extract_claims", error_type(ADAPTER_COPY, fixed_copy=True))
+
+    assert (failure.step, failure.code, failure.message) == (
+        "extract_claims",
+        error_type.code,
+        ADAPTER_COPY,
+    )
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [
+        ProviderUnavailableError,
+        ProviderTimeoutError,
+        ProviderInvalidOutputError,
+        ProviderFailedError,
+    ],
+)
+def test_a_model_error_not_marked_fixed_copy_gets_the_generic_reason(
+    error_type: type[ReviewerError],
+) -> None:
+    leaky = "Incorrect API key " + "sk-" + "ant-" + "abc123 at C:/Users/someone"
+
+    failure = failure_for("extract_claims", error_type(leaky))
+
+    assert failure.message == FAILURE_REASONS[error_type.code]
+    assert "sk-" not in failure.model_dump_json()
+
+
+def test_only_model_errors_pass_their_message_through() -> None:
+    failure = failure_for("fetch_pr", GitHubNotFoundError("PR text here", fixed_copy=True))
+
+    assert failure.message == FAILURE_REASONS["github_not_found"]
+
+
+def test_a_marked_error_with_an_unknown_code_is_still_internal() -> None:
+    error = ReviewerError("Some fixed copy.", fixed_copy=True)
+
+    assert (failure_for("fetch_pr", error).code, failure_for("fetch_pr", error).message) == (
+        INTERNAL_FAILURE
+    )
+
+
+def test_the_generic_unavailable_reason_fits_api_keys_too() -> None:
+    assert FAILURE_REASONS["llm_unavailable"] == (
+        "The model provider isn't ready. Check that it's signed in, or that its API key is saved, "
+        "then try again."
+    )

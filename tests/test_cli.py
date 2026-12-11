@@ -1,14 +1,20 @@
+import dataclasses
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
 
 from pr_evidence_reviewer import cli
 from pr_evidence_reviewer.cli import main
 from pr_evidence_reviewer.config import Settings
+from pr_evidence_reviewer.evaluation.runner import EvalEnvironment
+from pr_evidence_reviewer.keys.store import KeyProvider, KeyStore
 from tests.checkout.fakes import FakeArchiveSource, publish
+from tests.keys.builders import make_key
 
 
 class RecordingServer:
@@ -266,3 +272,162 @@ def test_bad_ollama_settings_stop_startup(
 
     assert server.events == []
     assert capsys.readouterr().err.startswith("Can't start: The Ollama ")
+
+
+# --- API-key provider models (api-key-adapters task 9, threat T7) -----------------------------
+
+MODEL_FLAGS = [
+    ("--anthropic-model", "anthropic_model", "claude-opus-4-1"),
+    ("--openai-model", "openai_model", "ft:gpt-4.1-mini:org:custom:abc123"),
+    ("--gemini-model", "gemini_model", "gemini-2.5-pro"),
+]
+
+
+class RecordingEval:
+    """Stands in for run_eval_command and keeps what it was given."""
+
+    def __init__(self) -> None:
+        self.settings: Settings | None = None
+        self.make_environment: Callable[[Settings], EvalEnvironment] | None = None
+
+    def __call__(
+        self,
+        options: object,
+        settings: Settings,
+        make_environment: Callable[[Settings], EvalEnvironment],
+    ) -> int:
+        self.settings = settings
+        self.make_environment = make_environment
+        return 0
+
+
+@pytest.fixture
+def recording_eval(monkeypatch: pytest.MonkeyPatch) -> RecordingEval:
+    recorder = RecordingEval()
+    monkeypatch.setattr(cli, "run_eval_command", recorder)
+    return recorder
+
+
+def test_the_hosted_models_default_to_each_vendors_default() -> None:
+    server = RecordingServer()
+
+    main(["serve"], server=server)
+
+    assert server.settings is not None
+    assert server.settings.anthropic_model == "claude-sonnet-5-5"
+    assert server.settings.openai_model == "gpt-5.6"
+    assert server.settings.gemini_model == "gemini-3.8-flash"
+
+
+@pytest.mark.parametrize(("flag", "field", "value"), MODEL_FLAGS)
+def test_each_model_flag_reaches_the_serve_settings(flag: str, field: str, value: str) -> None:
+    server = RecordingServer()
+
+    assert main(["serve", flag, value], server=server) == 0
+
+    assert server.settings is not None
+    assert getattr(server.settings, field) == value
+
+
+@pytest.mark.parametrize(("flag", "field", "value"), MODEL_FLAGS)
+def test_each_model_flag_reaches_the_eval_settings(
+    flag: str, field: str, value: str, tmp_path: Path, recording_eval: RecordingEval
+) -> None:
+    assert main(["eval", flag, value], base_settings=settings_in(tmp_path)) == 0
+
+    assert recording_eval.settings is not None
+    assert getattr(recording_eval.settings, field) == value
+
+
+BAD_MODELS = [
+    *[
+        pytest.param(flag, value, id=f"{flag}={value!r}")
+        for flag in ("--anthropic-model", "--openai-model", "--gemini-model")
+        for value in ("a/b", "m?x", "m#x", "m%2f", "..", "m x", "")
+    ],
+    pytest.param("--gemini-model", "m:gen", id="gemini-colon"),
+    pytest.param("--anthropic-model", "m:gen", id="anthropic-colon"),
+]
+
+
+@pytest.mark.parametrize(("flag", "value"), BAD_MODELS)
+def test_a_bad_model_name_stops_serve_without_echoing_it(
+    flag: str, value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = RecordingServer()
+
+    assert main(["serve", flag, value], server=server) == 2
+
+    assert server.events == []
+    err = capsys.readouterr().err
+    assert err.startswith("Can't start: The ")
+    assert flag in err
+    if value:
+        assert value not in err
+
+
+@pytest.mark.parametrize(("flag", "value"), BAD_MODELS)
+def test_a_bad_model_name_stops_eval_without_echoing_it(
+    flag: str,
+    value: str,
+    tmp_path: Path,
+    recording_eval: RecordingEval,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["eval", flag, value], base_settings=settings_in(tmp_path)) == 2
+
+    assert recording_eval.settings is None
+    err = capsys.readouterr().err
+    assert err.startswith("Can't run the evaluation: The ")
+    assert flag in err
+    if value:
+        assert value not in err
+
+
+def test_an_openai_fine_tune_id_with_colons_is_accepted() -> None:
+    assert main(["serve", "--openai-model", "ft:gpt-4o:org:x:1"], server=RecordingServer()) == 0
+
+
+@pytest.mark.parametrize("command", ["serve", "eval"])
+def test_the_gemini_model_help_says_it_is_for_the_api_provider(
+    command: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        main([command, "--help"], server=RecordingServer())
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "--gemini-model" in help_text
+    assert "Gemini API provider (gemini_api)" in help_text
+    assert "--anthropic-model" in help_text
+    assert "--openai-model" in help_text
+
+
+def test_the_provider_help_lists_all_seven_ids(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["eval", "--help"])
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert (
+        "claude_code, codex, gemini, anthropic_api, openai_api, gemini_api or ollama" in help_text
+    )
+
+
+def test_an_eval_run_reads_keys_from_the_base_data_folder(
+    tmp_path: Path, recording_eval: RecordingEval
+) -> None:
+    base = settings_in(tmp_path)
+    key = make_key()
+    KeyStore(base.data_dir).set(KeyProvider.ANTHROPIC, SecretStr(key))
+    assert main(["eval"], base_settings=base) == 0
+    assert recording_eval.make_environment is not None
+
+    # A private run points its settings' data folder into evals/private/work.
+    private = dataclasses.replace(base, data_dir=tmp_path / "evals" / "private" / "work")
+    environment = recording_eval.make_environment(private)
+
+    statuses = {p.id: p.status() for p in environment.providers}
+    assert statuses["anthropic_api"].available is True
+    assert statuses["anthropic_api"].detail.endswith(
+        f"ending \u2026{key[-4:]}. Reviews send the pull request's code to Anthropic."
+    )
+    assert statuses["openai_api"].available is False

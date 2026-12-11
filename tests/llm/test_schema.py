@@ -3,7 +3,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pr_evidence_reviewer.domain.claims import ExtractionOutput
 from pr_evidence_reviewer.domain.verdicts import MAX_LINE_NUMBER, AssessmentOutput
-from pr_evidence_reviewer.llm.schema import strict_json_schema
+from pr_evidence_reviewer.llm.schema import strict_json_schema, without_keywords
 
 
 class Inner(BaseModel):
@@ -125,3 +125,77 @@ def test_the_assessment_schema_requires_code_citations_with_bounded_lines() -> N
             MAX_LINE_NUMBER,
         )
         assert diff["properties"][field]["maximum"] == MAX_LINE_NUMBER
+
+
+# --- without_keywords (api-key-adapters task 2, L8) ------------------------------------------
+
+BOUNDS = frozenset({"minimum", "maximum"})
+
+
+class Bounded(BaseModel):
+    line: int = Field(ge=1, le=10)
+
+
+class Holder(BaseModel):
+    minimum: int = Field(ge=0)
+    bounded: Bounded
+    many: list[Bounded]
+
+
+def test_without_keywords_drops_them_everywhere_including_nested_defs() -> None:
+    schema = strict_json_schema(Holder.model_json_schema())
+    assert schema["$defs"]["Bounded"]["properties"]["line"]["minimum"] == 1
+
+    stripped = without_keywords(schema, BOUNDS)
+
+    assert "minimum" not in stripped["$defs"]["Bounded"]["properties"]["line"]
+    assert "maximum" not in stripped["$defs"]["Bounded"]["properties"]["line"]
+    assert "minimum" not in stripped["properties"]["minimum"]
+    assert stripped["$defs"]["Bounded"]["required"] == ["line"]
+
+
+def test_without_keywords_keeps_a_property_named_like_a_keyword() -> None:
+    stripped = without_keywords(strict_json_schema(Holder.model_json_schema()), BOUNDS)
+
+    assert "minimum" in stripped["properties"]
+    assert "minimum" in stripped["required"]
+    assert stripped["properties"]["minimum"]["type"] == "integer"
+
+
+def test_without_keywords_keeps_a_definition_named_like_a_keyword() -> None:
+    schema = {"$defs": {"minimum": {"type": "integer", "minimum": 0}}, "$ref": "#/$defs/minimum"}
+
+    stripped = without_keywords(schema, BOUNDS)
+
+    assert stripped == {"$defs": {"minimum": {"type": "integer"}}, "$ref": "#/$defs/minimum"}
+
+
+def test_without_keywords_leaves_literal_values_alone() -> None:
+    schema = {
+        "type": "object",
+        "default": {"minimum": 3},
+        "enum": [{"maximum": 1}],
+        "const": {"minimum": 2},
+        "examples": [{"minimum": 4}],
+    }
+
+    assert without_keywords(schema, BOUNDS) == schema
+
+
+def test_without_keywords_returns_a_copy_and_leaves_the_input_alone() -> None:
+    schema = strict_json_schema(Holder.model_json_schema())
+    before = strict_json_schema(Holder.model_json_schema())
+
+    stripped = without_keywords(schema, BOUNDS)
+    stripped["$defs"]["Bounded"]["properties"]["line"]["type"] = "changed"
+
+    assert schema == before
+
+
+def test_without_keywords_keeps_every_other_keyword() -> None:
+    stripped = without_keywords(strict_json_schema(Holder.model_json_schema()), BOUNDS)
+
+    assert stripped["additionalProperties"] is False
+    assert stripped["properties"]["bounded"] == {"$ref": "#/$defs/Bounded"}
+    assert stripped["properties"]["many"]["items"] == {"$ref": "#/$defs/Bounded"}
+    assert stripped["$defs"]["Bounded"]["additionalProperties"] is False

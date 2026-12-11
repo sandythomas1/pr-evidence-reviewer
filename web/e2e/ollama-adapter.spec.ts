@@ -295,6 +295,9 @@ test.describe("ollama-adapter", () => {
         "claude_code",
         "codex",
         "gemini",
+        "anthropic_api",
+        "openai_api",
+        "gemini_api",
         "ollama",
       ]);
       expect(ollama).toMatchObject({ name: "Ollama", available: true });

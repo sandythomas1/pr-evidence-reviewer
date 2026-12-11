@@ -6,6 +6,10 @@ from pathlib import Path
 
 import platformdirs
 
+from pr_evidence_reviewer.llm.anthropic_api import VENDOR as ANTHROPIC_VENDOR
+from pr_evidence_reviewer.llm.gemini_api import VENDOR as GEMINI_API_VENDOR
+from pr_evidence_reviewer.llm.openai_api import VENDOR as OPENAI_VENDOR
+
 APP_NAME = "pr-evidence-reviewer"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -15,6 +19,11 @@ DEFAULT_CHECKOUT_CACHE_MAX_BYTES = 2 * 1024**3
 DEFAULT_RETENTION_TTL = timedelta(days=7)
 # Ollama's own default address. Validated at startup by llm.ollama.ollama_endpoint (ADR 0004).
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+# The API-key providers' models, fixed at startup by --anthropic-model, --openai-model and
+# --gemini-model and validated by llm.hosted.validate_model.
+DEFAULT_ANTHROPIC_MODEL = ANTHROPIC_VENDOR.default_model
+DEFAULT_OPENAI_MODEL = OPENAI_VENDOR.default_model
+DEFAULT_GEMINI_MODEL = GEMINI_API_VENDOR.default_model
 # Deep review lets an agent read around the checkout, so it gets longer than a standard call (300 s)
 # and a bigger reply cap (standard: 2 MiB).
 DEFAULT_DEEP_REVIEW_TIMEOUT_SECONDS = 900.0
@@ -64,6 +73,9 @@ class Settings:
     ollama_url: str = DEFAULT_OLLAMA_URL
     ollama_model: str | None = None
     ollama_allow_remote: bool = False
+    anthropic_model: str = DEFAULT_ANTHROPIC_MODEL
+    openai_model: str = DEFAULT_OPENAI_MODEL
+    gemini_model: str = DEFAULT_GEMINI_MODEL
     deep_review_timeout_seconds: float = DEFAULT_DEEP_REVIEW_TIMEOUT_SECONDS
     deep_review_max_output_bytes: int = DEFAULT_DEEP_REVIEW_MAX_OUTPUT_BYTES
     deep_review_max_concurrent: int = DEFAULT_DEEP_REVIEW_MAX_CONCURRENT

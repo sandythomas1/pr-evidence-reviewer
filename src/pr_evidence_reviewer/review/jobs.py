@@ -56,8 +56,10 @@ STEP_TRANSITIONS: frozenset[tuple[StepStatus, StepStatus]] = frozenset(
     }
 )
 
-# The only text a failed job ever shows, keyed by `ReviewerError.code` (threat T6). An error's own
-# message, args and cause are never copied: some carry provider output, paths or PR text.
+# The text a failed job shows, keyed by `ReviewerError.code` (threat T6). An error's own message,
+# args and cause are never copied (some carry provider output, paths or PR text), with one
+# exception: a model error marked `fixed_copy`, which an adapter built entirely from its own fixed
+# copy tables (`PASSTHROUGH_CODES`).
 FAILURE_REASONS: dict[str, str] = {
     "github_auth": "GitHub didn't accept your sign-in. Sign in to GitHub again, then retry.",
     "github_not_found": "That pull request wasn't found, or your GitHub account can't see it.",
@@ -65,11 +67,17 @@ FAILURE_REASONS: dict[str, str] = {
     "github_unavailable": "GitHub couldn't be reached. Try again in a moment.",
     "checkout_unavailable": "The repository at this commit couldn't be read. Try again in a moment.",
     "repository_too_large": "This repository is too large to review in full.",
-    "llm_unavailable": "The model provider isn't available. Check that it's installed and signed in.",
+    "llm_unavailable": (
+        "The model provider isn't ready. Check that it's signed in, or that its API key is saved, "
+        "then try again."
+    ),
     "llm_timeout": "The model took too long to answer. Try again.",
     "llm_invalid_output": "The model's answer couldn't be read. Try again.",
     "llm_failed": "The model provider couldn't finish the review. Try again.",
 }
+PASSTHROUGH_CODES: frozenset[str] = frozenset(
+    {"llm_unavailable", "llm_timeout", "llm_invalid_output", "llm_failed"}
+)
 INTERNAL_FAILURE: tuple[str, str] = (
     "internal_error",
     "Something went wrong in the reviewer. Try again.",
@@ -144,10 +152,16 @@ class ReviewJobView(BaseModel, frozen=True):
 
 
 def failure_for(step: StepName, error: BaseException) -> JobError:
-    """The fixed reason shown for `error`. Unknown codes and non-reviewer errors read as internal."""
+    """The fixed reason shown for `error`. Unknown codes and non-reviewer errors read as internal.
+
+    A model error marked `fixed_copy` keeps its own message (for example "Anthropic didn't accept
+    the saved API key…"), which says more than the generic reason and holds nothing from a reply.
+    """
     code = error.code if isinstance(error, ReviewerError) else None
-    if code is not None and code in FAILURE_REASONS:
-        return JobError(step=step, code=code, message=FAILURE_REASONS[code])
+    if isinstance(error, ReviewerError) and code in FAILURE_REASONS:
+        passthrough = error.fixed_copy and code in PASSTHROUGH_CODES
+        message = error.message if passthrough else FAILURE_REASONS[code]
+        return JobError(step=step, code=code, message=message)
     internal_code, internal_message = INTERNAL_FAILURE
     return JobError(step=step, code=internal_code, message=internal_message)
 

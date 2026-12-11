@@ -117,7 +117,9 @@ def create_app(
     # Built before the providers, so the hosted-provider adapters (#22) can read keys from it.
     app.state.keys = KeyStore(settings.data_dir)
     app.state.snapshot_source = snapshot_source or GitHubClient(GhCliTokenProvider())
-    app.state.providers = providers if providers is not None else default_providers(settings)
+    app.state.providers = (
+        providers if providers is not None else default_providers(settings, app.state.keys)
+    )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     install_security_headers(app)
     keys_api.install_no_store(app, (keys_api.KEYS_PATH, reviews.REVIEWS_PATH))

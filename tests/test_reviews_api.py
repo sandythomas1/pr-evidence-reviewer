@@ -6,6 +6,7 @@ test polls. Covers AC1-AC3 and threats T1, T2, T5, T9.
 """
 
 import asyncio
+import json
 import os
 import re
 import threading
@@ -25,6 +26,8 @@ from pr_evidence_reviewer.api.app import create_app
 from pr_evidence_reviewer.api.guards import CROSS_SITE, REVIEWS_CROSS_SITE
 from pr_evidence_reviewer.config import Settings
 from pr_evidence_reviewer.github.client import GitHubClient
+from pr_evidence_reviewer.keys.store import KeyProvider
+from pr_evidence_reviewer.llm.anthropic_api import VENDOR as ANTHROPIC
 from pr_evidence_reviewer.llm.base import (
     ProviderStatus,
     StructuredRequest,
@@ -32,11 +35,13 @@ from pr_evidence_reviewer.llm.base import (
     Usage,
     validate_output,
 )
+from pr_evidence_reviewer.llm.hosted import HostedApiProvider
 from pr_evidence_reviewer.review.jobs import FAILURE_REASONS
 from tests.checkout.fakes import FakeArchiveSource
 from tests.client import local_client
-from tests.fakes import HEAD_SHA, TOKEN, FakeGitHub
+from tests.fakes import HEAD_SHA, TOKEN, FakeGitHub, pull_payload
 from tests.llm.fakes import FakeProvider
+from tests.llm.hosted_fakes import CANARY_KEY, CANARY_TEXT, FakeKeys, Handler, echo, streamed
 from tests.test_verdicts_api import HEAD_FILES, PR_URL, REPLY
 
 WRITE = {"X-Requested-With": "prev"}
@@ -489,3 +494,105 @@ def test_every_reviews_response_is_no_store() -> None:
     assert [r.status_code for r in responses] == [202, 200, 409, 404, 403, 422, 200]
     assert {r.headers["cache-control"] for r in responses} == {"no-store"}
     assert "cache-control" not in client.get("/api/health").headers
+
+
+# --- api-key-adapters fix round 1, B1: an API-key provider's own message, never its reply -------
+
+
+async def no_wait(_: float) -> None:
+    return None
+
+
+def anthropic_over(handler: Handler) -> HostedApiProvider:
+    """The real Anthropic adapter, holding a canary key, over a stub that echoes what it's sent."""
+    return HostedApiProvider(
+        ANTHROPIC,
+        FakeKeys({KeyProvider.ANTHROPIC: CANARY_KEY}),
+        ANTHROPIC.default_model,
+        transport=httpx.MockTransport(handler),
+        sleep=no_wait,
+    )
+
+
+def echo_text(request: httpx.Request) -> httpx.Response:
+    """A finished reply whose text is the request body: not the expected format."""
+    text = json.dumps({"claims": request.content.decode()})
+    message = {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}
+    return streamed(200, json.dumps(message).encode())
+
+
+def echo_transport_error(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError(f"{CANARY_KEY} {request.content.decode()}", request=request)
+
+
+def canary_fake() -> FakeGitHub:
+    fake = FakeGitHub()
+    fake.pull = pull_payload(body=f"Refunds are idempotent now. {CANARY_TEXT}")
+    return fake
+
+
+@pytest.mark.parametrize(
+    ("handler", "code", "message"),
+    [
+        pytest.param(
+            echo(401),
+            "llm_unavailable",
+            "Anthropic didn't accept the saved API key. Save a new key from the Anthropic "
+            "Console, or restart the reviewer if you've fixed this one.",
+            id="401",
+        ),
+        pytest.param(
+            echo(402),
+            "llm_unavailable",
+            "Your Anthropic account is out of credit or quota. Check billing in the Anthropic "
+            "Console, then try again.",
+            id="402-quota",
+        ),
+        pytest.param(echo(400), "llm_failed", None, id="400"),
+        pytest.param(echo(403), "llm_unavailable", None, id="403"),
+        pytest.param(echo(404), "llm_unavailable", None, id="404"),
+        pytest.param(
+            echo(429),
+            "llm_failed",
+            "Anthropic is limiting how often this key can send requests. Wait a minute, then try "
+            "again.",
+            id="429",
+        ),
+        pytest.param(
+            echo(500),
+            "llm_failed",
+            "Anthropic returned an error (HTTP 500). Try again in a few minutes.",
+            id="500",
+        ),
+        pytest.param(echo(200), "llm_invalid_output", None, id="malformed-envelope"),
+        pytest.param(
+            echo_text,
+            "llm_invalid_output",
+            "Anthropic returned a reply that didn't match the expected format. Try again.",
+            id="off-schema",
+        ),
+        pytest.param(
+            echo_transport_error,
+            "llm_unavailable",
+            "Couldn't reach Anthropic. Check your internet connection, then try again.",
+            id="transport-error",
+        ),
+    ],
+)
+def test_a_failed_review_shows_the_adapters_own_message_and_nothing_it_was_sent(
+    handler: Handler, code: str, message: str | None
+) -> None:
+    client = make_client(canary_fake(), anthropic_over(handler))
+
+    job_id = start(client, provider="anthropic_api").json()["id"]
+    failed = wait_for(client, job_id)
+    view = client.get(f"/api/reviews/{job_id}").text
+
+    assert failed["status"] == "failed"
+    assert failed["error"]["step"] == "extract_claims"
+    assert failed["error"]["code"] == code
+    if message is not None:
+        assert failed["error"]["message"] == message
+    assert failed["error"]["message"] != FAILURE_REASONS[code]
+    assert CANARY_KEY not in view
+    assert CANARY_TEXT not in view

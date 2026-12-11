@@ -54,7 +54,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
@@ -79,6 +79,15 @@ from pr_evidence_reviewer.llm.base import (
     Usage,
     validate_output,
 )
+from pr_evidence_reviewer.llm.http_transport import (
+    Clock,
+    DeadlinePassedError,
+    count_or_none,
+    hardened_client,
+    load_json,
+    read_capped,
+    token_count,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +108,6 @@ STATUS_DEADLINE_SECONDS = 1.5
 MAX_TAGS_BYTES = 1024 * 1024
 MAX_LISTED_MODELS = 1000
 MAX_LISTED_NAME_CHARS = 256
-MAX_TOKEN_COUNT = 10**9
 # Context window, in tokens (threat T2). `num_ctx` is estimated at two UTF-8 bytes per token, which
 # fits typical code and prose but is not a bound: some text costs a token per byte. The check after
 # the reply, against the real counts, is what keeps a cut prompt from being trusted.
@@ -107,8 +115,6 @@ MIN_CONTEXT_TOKENS = 8192
 MAX_CONTEXT_TOKENS = 65536
 REPLY_ROOM_TOKENS = 4096
 CONTEXT_MARGIN_TOKENS = 256
-# No transfer compression: a size cap counted after decompression can't stop a compression bomb.
-IDENTITY_ENCODING = {"Accept-Encoding": "identity"}
 
 # Startup settings. Fixed text: a URL can carry a password, so it is never quoted back.
 BAD_URL = (
@@ -179,8 +185,6 @@ _SCHEMES = frozenset({"http", "https"})
 _FORBIDDEN_URL_CHARACTERS = frozenset("@?#\\")
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 _TIMESTAMP: TypeAdapter[datetime] = TypeAdapter(datetime)
-
-Clock = Callable[[], float]
 
 
 class OllamaSettingsError(ValueError):
@@ -343,7 +347,7 @@ class OllamaProvider:
         """
         try:
             body = _run_blocking(self._get_tags)
-        except (TimeoutError, httpx.TimeoutException, _DeadlinePassedError):
+        except (TimeoutError, httpx.TimeoutException, DeadlinePassedError):
             failure: ReviewerError = ProviderTimeoutError(STATUS_TIMEOUT)
         except httpx.ConnectError:
             failure = ProviderUnavailableError(UNREACHABLE)
@@ -366,14 +370,7 @@ class OllamaProvider:
         return self._parse_chat(raw, request.output_type, model, num_ctx, prompt)
 
     def _async_client(self, timeout: httpx.Timeout) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            base_url=self._endpoint.url,
-            transport=self._transport,
-            timeout=timeout,
-            follow_redirects=False,
-            trust_env=False,
-            headers=IDENTITY_ENCODING,
-        )
+        return hardened_client(self._endpoint.url, transport=self._transport, timeout=timeout)
 
     def _status_client(self) -> httpx.AsyncClient:
         return self._async_client(httpx.Timeout(STATUS_TIMEOUT_SECONDS))
@@ -391,10 +388,10 @@ class OllamaProvider:
                 if response.status_code != 200:
                     _log_http_error(response)
                     raise ProviderUnavailableError(UNEXPECTED)
-                raw = await _read_capped(
+                raw = await read_capped(
                     response, response.aiter_raw(), MAX_TAGS_BYTES, deadline, self._clock
                 )
-        parsed = _load_json(raw) if raw is not None else None
+        parsed = load_json(raw) if raw is not None else None
         if parsed is None:
             raise ProviderUnavailableError(UNEXPECTED)
         return parsed
@@ -403,7 +400,7 @@ class OllamaProvider:
         try:
             async with asyncio.timeout(self._timeout):
                 result = await self._exchange(prompt, model)
-        except (TimeoutError, httpx.TimeoutException, _DeadlinePassedError):
+        except (TimeoutError, httpx.TimeoutException, DeadlinePassedError):
             failure: ReviewerError = ProviderTimeoutError(
                 CHAT_TIMEOUT.format(seconds=f"{self._timeout:.0f}")
             )
@@ -432,7 +429,7 @@ class OllamaProvider:
         if cached is not None:
             return cached
         raw = await self._post(client, SHOW_PATH, {"model": model}, MAX_SHOW_BYTES, deadline, model)
-        length = _context_length(_load_json(raw) if raw is not None else None)
+        length = _context_length(load_json(raw) if raw is not None else None)
         if length is None:
             raise ProviderFailedError(CONTEXT_UNKNOWN.format(model=model))
         window = min(MAX_CONTEXT_TOKENS, length)
@@ -457,21 +454,21 @@ class OllamaProvider:
                 if response.status_code == 404:
                     raise ProviderUnavailableError(MODEL_MISSING.format(model=model))
                 raise ProviderFailedError(HTTP_ERROR.format(status=response.status_code))
-            return await _read_capped(
+            return await read_capped(
                 response, response.aiter_raw(), max_bytes, deadline, self._clock
             )
 
     def _parse_chat[T: BaseModel](
         self, raw: bytes, output_type: type[T], model: str, num_ctx: int, prompt: _Prompt
     ) -> StructuredResult[T]:
-        envelope = _load_json(raw)
+        envelope = load_json(raw)
         message = envelope.get("message") if isinstance(envelope, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(envelope, dict) or not isinstance(content, str):
             raise ProviderInvalidOutputError(OUTPUT_UNREADABLE)
         usage = Usage(
-            input_tokens=_token_count(envelope.get("prompt_eval_count")),
-            output_tokens=_token_count(envelope.get("eval_count")),
+            input_tokens=token_count(envelope.get("prompt_eval_count")),
+            output_tokens=token_count(envelope.get("eval_count")),
         )
         # Ollama cuts a prompt that overflows the window, and the cut can take evidence with it. A
         # reply that reached the edge is not trusted; an unknown count counts at its worst (T2).
@@ -490,7 +487,7 @@ class OllamaProvider:
     def _validated[T: BaseModel](self, content: str, output_type: type[T]) -> T | None:
         """The reply as `output_type`, or None. The model's text never reaches an error."""
         try:
-            return validate_output(_restore_strings(_load_json(content)), output_type, self.name)
+            return validate_output(_restore_strings(load_json(content)), output_type, self.name)
         except (ProviderInvalidOutputError, RecursionError):
             return None
 
@@ -499,10 +496,6 @@ class OllamaProvider:
 
     def _status(self, *, available: bool, detail: str) -> ProviderStatus:
         return ProviderStatus(id=self.id, name=self.name, available=available, detail=detail)
-
-
-class _DeadlinePassedError(Exception):
-    """The total deadline passed while the body was still arriving."""
 
 
 def _run_blocking[R](make: Callable[[], Coroutine[Any, Any, R]]) -> R:
@@ -547,7 +540,7 @@ def _context_length(details: object) -> int | None:
     architecture = info.get("general.architecture") if isinstance(info, dict) else None
     if not isinstance(info, dict) or not isinstance(architecture, str):
         return None
-    length = _token_count(info.get(f"{architecture}.context_length"))
+    length = token_count(info.get(f"{architecture}.context_length"))
     return length if length else None
 
 
@@ -559,47 +552,6 @@ def _log_http_error(response: httpx.Response) -> None:
 def _is_installed(model: str, names: set[str]) -> bool:
     """Ollama treats a name without a tag as `:latest`."""
     return model in names or (":" not in model and f"{model}:latest" in names)
-
-
-async def _read_capped(
-    response: httpx.Response,
-    chunks: AsyncIterator[bytes],
-    max_bytes: int,
-    deadline: float,
-    clock: Clock,
-) -> bytes | None:
-    """The raw body, or None when it's compressed or over `max_bytes`. Stops reading at the cap.
-
-    Chunks are taken as they arrive (no re-chunking), so the deadline is checked on every read.
-    """
-    if not _plain_body(response, max_bytes):
-        return None
-    body = bytearray()
-    async for chunk in chunks:
-        if clock() > deadline:
-            raise _DeadlinePassedError
-        body += chunk
-        if len(body) > max_bytes:
-            return None
-    return bytes(body)
-
-
-def _plain_body(response: httpx.Response, max_bytes: int) -> bool:
-    """No transfer compression at all (`identity, gzip` included), and no declared length over the cap."""
-    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
-        return False
-    declared = response.headers.get("content-length", "")
-    return not (declared.isdigit() and int(declared) > max_bytes)
-
-
-def _load_json(raw: str | bytes) -> object | None:
-    """Parsed JSON, or None (JSON null too: no caller accepts it). Deep nesting can exhaust the
-    parser's recursion, so RecursionError counts as unreadable as well (threat T5)."""
-    try:
-        parsed: object = json.loads(raw)
-    except (ValueError, RecursionError):
-        return None
-    return parsed
 
 
 def _utf8_size(text: str) -> int:
@@ -633,18 +585,9 @@ def _parse_model(entry: object) -> InstalledModel | None:
         return None
     return InstalledModel(
         name=name,
-        size_bytes=_count_or_none(entry.get("size")),
+        size_bytes=count_or_none(entry.get("size")),
         modified_at=_timestamp_or_none(entry.get("modified_at")),
     )
-
-
-def _count_or_none(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
-
-
-def _token_count(value: object) -> int | None:
-    count = _count_or_none(value)
-    return count if count is not None and count <= MAX_TOKEN_COUNT else None
 
 
 def _timestamp_or_none(value: object) -> datetime | None:

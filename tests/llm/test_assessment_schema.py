@@ -16,12 +16,16 @@ from pr_evidence_reviewer.api.app import create_app
 from pr_evidence_reviewer.config import Settings
 from pr_evidence_reviewer.domain.verdicts import AssessmentOutput
 from pr_evidence_reviewer.errors import ProviderInvalidOutputError
+from pr_evidence_reviewer.llm.anthropic_api import VENDOR as ANTHROPIC
 from pr_evidence_reviewer.llm.base import LLMProvider, StructuredRequest
+from pr_evidence_reviewer.llm.gemini_api import VENDOR as GEMINI_API
+from pr_evidence_reviewer.llm.openai_api import VENDOR as OPENAI
 from pr_evidence_reviewer.review.verdicts import SYSTEM_PROMPT
 from tests.llm import test_claude_code as claude
 from tests.llm import test_codex as codex
 from tests.llm import test_gemini as gemini
 from tests.llm import test_ollama as ollama
+from tests.llm.hosted_fakes import answer, hosted
 
 pytestmark = pytest.mark.anyio
 
@@ -48,10 +52,32 @@ def ollama_http(reply: object) -> LLMProvider:
     return ollama.provider(ollama.answer(ollama.chat(json.dumps(reply))))[0]
 
 
+def anthropic_api(reply: object) -> LLMProvider:
+    message = {
+        "content": [{"type": "text", "text": json.dumps(reply)}],
+        "stop_reason": "end_turn",
+    }
+    return hosted(ANTHROPIC, answer(message))[0]
+
+
+def openai_api(reply: object) -> LLMProvider:
+    part = {"type": "output_text", "text": json.dumps(reply)}
+    response = {"status": "completed", "output": [{"type": "message", "content": [part]}]}
+    return hosted(OPENAI, answer(response))[0]
+
+
+def gemini_api(reply: object) -> LLMProvider:
+    candidate = {"content": {"parts": [{"text": json.dumps(reply)}]}, "finishReason": "STOP"}
+    return hosted(GEMINI_API, answer({"candidates": [candidate]}))[0]
+
+
 ADAPTERS = [
     pytest.param(claude_code, id="claude_code"),
     pytest.param(codex_cli, id="codex"),
     pytest.param(gemini_cli, id="gemini"),
+    pytest.param(anthropic_api, id="anthropic_api"),
+    pytest.param(openai_api, id="openai_api"),
+    pytest.param(gemini_api, id="gemini_api"),
     pytest.param(ollama_http, id="ollama"),
 ]
 

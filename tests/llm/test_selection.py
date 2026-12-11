@@ -5,16 +5,24 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel
 
+from pr_evidence_reviewer.config import Settings
 from pr_evidence_reviewer.errors import (
     DeepReviewUnsupportedError,
     ProviderUnavailableError,
     UnknownProviderError,
 )
+from pr_evidence_reviewer.keys.store import KeyProvider
+from pr_evidence_reviewer.llm.anthropic_api import VENDOR as ANTHROPIC
 from pr_evidence_reviewer.llm.base import ProviderStatus, StructuredRequest, StructuredResult
 from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
 from pr_evidence_reviewer.llm.codex import CodexProvider
+from pr_evidence_reviewer.llm.gemini_api import VENDOR as GEMINI_API
+from pr_evidence_reviewer.llm.hosted import HostedApiProvider, Vendor
+from pr_evidence_reviewer.llm.openai_api import VENDOR as OPENAI
 from pr_evidence_reviewer.llm.selection import (
     DEEP_PROVIDER_IDS,
+    EXPLICIT_ONLY_IDS,
+    default_providers,
     resolve_deep_provider,
     resolve_provider,
     select_deep_provider,
@@ -22,6 +30,7 @@ from pr_evidence_reviewer.llm.selection import (
 )
 from pr_evidence_reviewer.observability.context import current_review_id, review_context
 from tests.llm.fakes import FakeProvider, StubRunner
+from tests.llm.hosted_fakes import KEY, FakeKeys
 
 MISSING = FakeProvider(available=False, provider_id="missing", name="Missing")
 READY = FakeProvider(provider_id="ready", name="Ready")
@@ -279,3 +288,131 @@ async def test_resolve_deep_provider_checks_status_off_the_event_loop() -> None:
 async def test_resolve_deep_provider_raises_the_refusal() -> None:
     with pytest.raises(DeepReviewUnsupportedError, match="Codex can't"):
         await resolve_deep_provider([StatusSpy("codex", "Codex")], "codex")
+
+
+# --- hosted API providers (api-key-adapters tasks 8 and 11, threat T4) -------------------------
+
+
+def hosted_provider(vendor: Vendor, *, key: bool = True) -> HostedApiProvider:
+    keys = FakeKeys({vendor.key: KEY} if key else {})
+    return HostedApiProvider(vendor, keys, vendor.default_model)
+
+
+HOSTED_VENDORS = [ANTHROPIC, OPENAI, GEMINI_API]
+
+
+def test_the_hosted_providers_are_pick_only() -> None:
+    assert frozenset({"anthropic_api", "openai_api", "gemini_api"}) == EXPLICIT_ONLY_IDS
+
+
+def test_default_providers_lists_the_hosted_ones_after_the_clis_and_before_ollama(
+    tmp_path: Path,
+) -> None:
+    settings = Settings(
+        cache_dir=tmp_path / "cache",
+        data_dir=tmp_path / "data",
+        anthropic_model="claude-opus-4-1",
+        openai_model="gpt-4.1",
+        gemini_model="gemini-2.5-pro",
+    )
+
+    providers = default_providers(settings, FakeKeys())
+
+    assert [provider.id for provider in providers] == [
+        "claude_code",
+        "codex",
+        "gemini",
+        "anthropic_api",
+        "openai_api",
+        "gemini_api",
+        "ollama",
+    ]
+    hosted = {p.id: p for p in providers if isinstance(p, HostedApiProvider)}
+    assert hosted["anthropic_api"].model == "claude-opus-4-1"
+    assert hosted["openai_api"].model == "gpt-4.1"
+    assert hosted["gemini_api"].model == "gemini-2.5-pro"
+
+
+def test_default_providers_read_keys_from_the_given_store(tmp_path: Path) -> None:
+    keys = FakeKeys({KeyProvider.OPENAI: KEY})
+
+    providers = default_providers(Settings(data_dir=tmp_path / "data"), keys)
+
+    ready = [p.id for p in providers if p.id in EXPLICIT_ONLY_IDS and p.status().available]
+    assert ready == ["openai_api"]
+
+
+@pytest.mark.parametrize("vendor", HOSTED_VENDORS, ids=lambda vendor: vendor.provider_id)
+def test_a_hosted_provider_is_never_picked_without_its_name(vendor: Vendor) -> None:
+    chosen = hosted_provider(vendor)
+
+    with pytest.raises(ProviderUnavailableError) as raised:
+        select_provider([MISSING, chosen])
+
+    assert raised.value.message == (
+        "No model provider can be chosen for you. "
+        f"{vendor.name} is ready, but a provider that uses your API key is only used when you "
+        f"name it: {vendor.provider_id}."
+    )
+
+
+def test_every_ready_hosted_provider_is_named_in_the_message() -> None:
+    providers = [hosted_provider(vendor) for vendor in HOSTED_VENDORS]
+
+    with pytest.raises(ProviderUnavailableError) as raised:
+        select_provider(providers)
+
+    assert raised.value.message == (
+        "No model provider can be chosen for you. Anthropic API, OpenAI API and Gemini API are "
+        "ready, but a provider that uses your API key is only used when you name it: "
+        "anthropic_api, openai_api or gemini_api."
+    )
+
+
+def test_a_hosted_provider_without_a_key_isnt_mentioned_when_nothing_is_ready() -> None:
+    providers = [hosted_provider(vendor, key=False) for vendor in HOSTED_VENDORS]
+
+    with pytest.raises(ProviderUnavailableError) as raised:
+        select_provider([MISSING, *providers])
+
+    assert raised.value.message == "No model provider is ready. Not installed."
+
+
+def test_a_ready_provider_after_a_hosted_one_is_picked_automatically() -> None:
+    assert select_provider([hosted_provider(ANTHROPIC), MISSING, READY]) is READY
+
+
+@pytest.mark.parametrize("vendor", HOSTED_VENDORS, ids=lambda vendor: vendor.provider_id)
+def test_a_hosted_provider_chosen_by_name_is_used(vendor: Vendor) -> None:
+    chosen = hosted_provider(vendor)
+
+    assert select_provider([READY, chosen], vendor.provider_id) is chosen
+
+
+@pytest.mark.parametrize("vendor", HOSTED_VENDORS, ids=lambda vendor: vendor.provider_id)
+def test_a_hosted_provider_chosen_by_name_without_a_key_says_why(vendor: Vendor) -> None:
+    chosen = hosted_provider(vendor, key=False)
+
+    with pytest.raises(ProviderUnavailableError) as raised:
+        select_provider([READY, chosen], vendor.provider_id)
+
+    assert raised.value.message.startswith(f"No {vendor.vendor} API key is saved.")
+
+
+@pytest.mark.parametrize("vendor", HOSTED_VENDORS, ids=lambda vendor: vendor.provider_id)
+def test_a_hosted_provider_is_refused_for_deep_review(vendor: Vendor) -> None:
+    with pytest.raises(DeepReviewUnsupportedError) as raised:
+        select_deep_provider([claude(), hosted_provider(vendor)], vendor.provider_id)
+
+    assert raised.value.http_status == 422
+    assert raised.value.message == (
+        f"{vendor.name} doesn't offer deep review. "
+        "Choose Claude Code for a deep review, or run a standard review."
+    )
+
+
+def test_deep_review_never_picks_a_hosted_provider_automatically() -> None:
+    providers = [hosted_provider(vendor) for vendor in HOSTED_VENDORS]
+
+    with pytest.raises(DeepReviewUnsupportedError):
+        select_deep_provider(providers)

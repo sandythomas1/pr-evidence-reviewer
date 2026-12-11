@@ -85,6 +85,23 @@ async function submit(link = LINK) {
   await advance();
 }
 
+/** Codex not ready, and two ready providers that use an API key: nothing is chosen for the person. */
+function hostedOnly(): ProviderStatus[] {
+  return [
+    ...makeProviders().map((p) => ({ ...p, available: false })),
+    { id: "anthropic_api", name: "Anthropic API", available: true, detail: "Uses a saved key." },
+    { id: "openai_api", name: "OpenAI API", available: true, detail: "Uses a saved key." },
+  ];
+}
+
+function failedAt(code: string, message: string): ReviewJob {
+  return makeJob({
+    status: "failed",
+    steps: makeSteps(["done", "failed", "skipped", "skipped"]),
+    error: { step: "extract_claims", code, message },
+  });
+}
+
 const status = () => screen.getByRole("status");
 const progress = () => screen.getByRole("region", { name: "Review progress" });
 const steps = () =>
@@ -537,6 +554,83 @@ describe("App: providers", () => {
     expect(summary).toHaveTextContent("ModelGemini CLI, using gemini-2.5-pro");
     // The summary names the model once; the claims don't repeat it.
     expect(screen.queryByText(/(Found|Checked) by/)).not.toBeInTheDocument();
+  });
+
+  it("asks for a choice, without starting a review, when only API-key providers are ready", async () => {
+    const { props } = await renderApp({ loadProviders: () => Promise.resolve(hostedOnly()) });
+
+    await submit();
+
+    expect(props.startReview).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Choose a model provider first. Providers that use your API key are only used when you " +
+        "choose them.",
+    );
+    expect(screen.getByLabelText("Model provider")).toHaveFocus();
+  });
+
+  it("clears a start-up error once a provider is chosen", async () => {
+    await renderApp({ loadProviders: () => Promise.resolve(hostedOnly()) });
+    await submit();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Model provider"), {
+      target: { value: "anthropic_api" },
+    });
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("clears the choice when a model failure leaves that provider not ready", async () => {
+    const rejected = "Anthropic didn't accept the saved API key.";
+    const loadProviders = vi
+      .fn<() => Promise<ProviderStatus[]>>()
+      .mockResolvedValueOnce(hostedOnly())
+      .mockResolvedValueOnce(
+        hostedOnly().map((p) =>
+          p.id === "anthropic_api" ? { ...p, available: false, detail: rejected } : p,
+        ),
+      );
+    const loadReview = replies(failedAt("llm_unavailable", rejected));
+    await renderApp({ loadProviders, loadReview, startReview: () => Promise.resolve(running()) });
+    fireEvent.change(screen.getByLabelText("Model provider"), {
+      target: { value: "anthropic_api" },
+    });
+
+    await submit();
+    await advance(1000);
+
+    expect(loadProviders).toHaveBeenCalledTimes(2);
+    const select = screen.getByLabelText("Model provider");
+    // Cleared, not switched to the other ready provider.
+    expect(select).toHaveValue("");
+    expect(screen.getByRole("option", { name: "Anthropic API (not ready)" })).toBeDisabled();
+    expect(select).toHaveAccessibleDescription(new RegExp(`Anthropic API: ${rejected}`));
+    expect(progress()).toHaveTextContent(rejected);
+  });
+
+  it("keeps the choice when the provider is still ready after a model failure", async () => {
+    const loadProviders = vi.fn(providers);
+    const loadReview = replies(failedAt("llm_timeout", "Gemini didn't finish in time."));
+    await renderApp({ loadProviders, loadReview, startReview: () => Promise.resolve(running()) });
+    fireEvent.change(screen.getByLabelText("Model provider"), { target: { value: "gemini" } });
+
+    await submit();
+    await advance(1000);
+
+    expect(loadProviders).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText("Model provider")).toHaveValue("gemini");
+  });
+
+  it("doesn't recheck the providers when a review fails for another reason", async () => {
+    const loadProviders = vi.fn(providers);
+    const loadReview = replies(failedAt("github_not_found", "Couldn't find that pull request."));
+    await renderApp({ loadProviders, loadReview, startReview: () => Promise.resolve(running()) });
+
+    await submit();
+    await advance(1000);
+
+    expect(loadProviders).toHaveBeenCalledTimes(1);
   });
 
   it("lets the runner choose when the provider list can't be loaded", async () => {
