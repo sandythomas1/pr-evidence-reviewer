@@ -6,6 +6,7 @@ with defaults out of `required`, so those schemas are rejected as they are.
 """
 
 import copy
+from collections.abc import Iterable
 from typing import Any
 
 
@@ -46,4 +47,36 @@ def _tighten(node: object) -> None:
             _tighten(value)
 
 
+def without_keywords(schema: dict[str, Any], keywords: Iterable[str]) -> dict[str, Any]:
+    """Return a copy with the given schema keywords removed wherever they appear as keywords.
+
+    Keys of `properties`, `$defs` and `definitions` are field or definition names, so a field named
+    `minimum` stays. Literal values (`default`, `enum`, `const`, `examples`) are copied as they are.
+    Dropping a constraint only widens what the vendor is asked for: our own pydantic check still
+    enforces it on the reply.
+    """
+    return _without_in(schema, frozenset(keywords))
+
+
+def _without(node: object, keywords: frozenset[str]) -> object:
+    if isinstance(node, list):
+        return [_without(item, keywords) for item in node]
+    if isinstance(node, dict):
+        return _without_in(node, keywords)
+    return node
+
+
+def _without_in(node: dict[str, Any], keywords: frozenset[str]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in node.items():
+        if key in _SCHEMA_MAPS and isinstance(value, dict):
+            result[key] = {name: _without(sub, keywords) for name, sub in value.items()}
+        elif key in _LITERAL_VALUES:
+            result[key] = copy.deepcopy(value)
+        elif key not in keywords:
+            result[key] = _without(value, keywords)
+    return result
+
+
 _SCHEMA_MAPS = frozenset({"properties", "$defs", "definitions"})
+_LITERAL_VALUES = frozenset({"default", "enum", "const", "examples"})

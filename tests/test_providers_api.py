@@ -1,10 +1,15 @@
+from pathlib import Path
+from typing import Any
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from pr_evidence_reviewer.api.app import create_app
-from pr_evidence_reviewer.config import Settings
+from pr_evidence_reviewer.config import DEFAULT_ANTHROPIC_MODEL, Settings
+from pr_evidence_reviewer.keys.store import KEY_FILE_NAME
 from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
+from pr_evidence_reviewer.llm.hosted import NO_KEY, READY, HostedApiProvider
 from pr_evidence_reviewer.llm.ollama import (
     NO_MODEL,
     STATUS_TIMEOUT,
@@ -13,6 +18,7 @@ from pr_evidence_reviewer.llm.ollama import (
     OllamaProvider,
 )
 from tests.client import local_client
+from tests.keys.builders import make_key
 from tests.llm import test_ollama as ollama_tests
 from tests.llm.fakes import FakeProvider
 from tests.llm.test_ollama import MODEL, answer, fail_with, tags
@@ -33,14 +39,28 @@ def test_lists_each_provider_with_its_availability() -> None:
     assert fake == {"id": "fake", "name": "Fake model", "available": True, "detail": "Ready."}
 
 
-def test_signed_in_cli_providers_then_ollama_are_offered_by_default_in_order() -> None:
-    response = local_client(create_app()).get("/api/providers")
+def settings_in(tmp_path: Path, **overrides: Any) -> Settings:
+    return Settings(
+        cache_dir=tmp_path / "cache",
+        data_dir=tmp_path / "data",
+        web_dist=tmp_path / "no-ui",
+        **overrides,
+    )
+
+
+def test_signed_in_clis_then_api_key_providers_then_ollama_are_offered_by_default_in_order(
+    tmp_path: Path,
+) -> None:
+    response = local_client(create_app(settings_in(tmp_path))).get("/api/providers")
 
     assert response.status_code == 200
     assert [provider["id"] for provider in response.json()] == [
         "claude_code",
         "codex",
         "gemini",
+        "anthropic_api",
+        "openai_api",
+        "gemini_api",
         "ollama",
     ]
     # No model is configured by default, so this status needs no call to Ollama.
@@ -50,6 +70,67 @@ def test_signed_in_cli_providers_then_ollama_are_offered_by_default_in_order() -
         "available": False,
         "detail": NO_MODEL,
     }
+
+
+def test_without_saved_keys_the_api_key_providers_say_how_to_add_one(tmp_path: Path) -> None:
+    response = local_client(create_app(settings_in(tmp_path))).get("/api/providers")
+
+    hosted = [p for p in response.json() if p["id"].endswith("_api")]
+    assert [(p["name"], p["available"]) for p in hosted] == [
+        ("Anthropic API", False),
+        ("OpenAI API", False),
+        ("Gemini API", False),
+    ]
+    assert hosted[0]["detail"] == NO_KEY.format(vendor="Anthropic")
+
+
+def test_a_saved_key_makes_its_provider_ready_with_the_last_four(tmp_path: Path) -> None:
+    client = local_client(create_app(settings_in(tmp_path)), client=("127.0.0.1", 50000))
+    key = make_key()
+
+    saved = client.put(
+        "/api/keys/anthropic", json={"key": key}, headers={"X-Requested-With": "prev"}
+    )
+    listed = {p["id"]: p for p in client.get("/api/providers").json()}
+
+    assert saved.status_code == 200
+    assert listed["anthropic_api"]["available"] is True
+    assert listed["anthropic_api"]["detail"] == READY.format(
+        model=DEFAULT_ANTHROPIC_MODEL, vendor="Anthropic", company="Anthropic", last4=key[-4:]
+    )
+    assert key[:-4] not in client.get("/api/providers").text
+    assert listed["openai_api"]["available"] is False
+
+
+def test_create_app_wires_the_configured_hosted_models(tmp_path: Path) -> None:
+    app = create_app(
+        settings_in(
+            tmp_path,
+            anthropic_model="claude-opus-4-1",
+            openai_model="gpt-4.1",
+            gemini_model="gemini-2.5-pro",
+        )
+    )
+
+    models = {p.id: p.model for p in app.state.providers if isinstance(p, HostedApiProvider)}
+    assert models == {
+        "anthropic_api": "claude-opus-4-1",
+        "openai_api": "gpt-4.1",
+        "gemini_api": "gemini-2.5-pro",
+    }
+
+
+def test_an_unusable_key_file_leaves_the_listing_working(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / KEY_FILE_NAME).mkdir()
+
+    response = local_client(create_app(settings_in(tmp_path))).get("/api/providers")
+
+    assert response.status_code == 200
+    hosted = [p for p in response.json() if p["id"].endswith("_api")]
+    assert [p["available"] for p in hosted] == [False, False, False]
+    assert all("key file" in p["detail"] for p in hosted)
 
 
 def test_create_app_wires_the_configured_ollama_settings() -> None:

@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from pr_evidence_reviewer import cli
@@ -18,11 +19,16 @@ from pr_evidence_reviewer.config import Settings
 from pr_evidence_reviewer.evaluation import command
 from pr_evidence_reviewer.evaluation.runner import EvalEnvironment
 from pr_evidence_reviewer.github.client import GitHubClient
+from pr_evidence_reviewer.keys.store import KeyProvider
+from pr_evidence_reviewer.llm.hosted import HostedApiProvider
+from pr_evidence_reviewer.llm.openai_api import VENDOR as OPENAI_VENDOR
 from pr_evidence_reviewer.observability.logging import UVICORN_LOGGERS, configure_logging
 from tests.checkout.fakes import FakeArchiveSource
 from tests.evaluation.builders import case_dict, claim_dict, write_case_set
 from tests.evaluation.fakes import FakePullRequests, ScriptedReviewer
 from tests.fakes import HEAD_SHA, TOKEN, FakeGitHub, file_payload, pull_payload
+from tests.llm.hosted_fakes import KEY as HOSTED_KEY
+from tests.llm.hosted_fakes import FakeKeys
 from tests.review.builders import UPLOAD_PATCH, head_files, snapshot
 
 SENTINEL = "zqxsentinel"
@@ -446,6 +452,72 @@ def test_private_run_refuses_a_provider_that_keeps_history(
     assert reports(tmp_path / "evals" / "private" / "results") == []
 
 
+def test_private_run_refuses_the_gemini_api_without_the_history_opt_in(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """T8: on Google's free tier the Gemini API may use what it's sent to improve Google's products."""
+    private_set(tmp_path)
+    gemini_api = ScriptedReviewer(id="gemini_api")
+
+    exit_code = main(
+        ["eval", "--cases", "private", "--provider", "gemini_api"],
+        base_settings=settings_in(tmp_path),
+        eval_environment=providers_environment(gemini_api),
+    )
+
+    assert exit_code == 2
+    err = capsys.readouterr().err
+    assert err.strip() == command.HISTORY_REFUSAL
+    assert "Gemini API" in err
+    assert "free tier" in err
+    assert gemini_api.sent == []
+
+
+def test_private_run_may_use_the_gemini_api_when_allowed(tmp_path: Path) -> None:
+    private_set(tmp_path)
+    gemini_api = ScriptedReviewer(right_answers(), id="gemini_api")
+
+    exit_code = main(
+        ["eval", "--cases", "private", "--provider", "gemini_api", "--allow-provider-history"],
+        base_settings=settings_in(tmp_path),
+        eval_environment=providers_environment(gemini_api),
+    )
+
+    assert exit_code == 0
+    assert len(gemini_api.sent) == 1
+
+
+def test_a_public_run_never_picks_an_api_key_provider_automatically(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    public_set(tmp_path, case_dict("alpha", 1))
+    anthropic_api = ScriptedReviewer(id="anthropic_api", name="Anthropic API")
+
+    exit_code = main(
+        ["eval"],
+        base_settings=settings_in(tmp_path),
+        eval_environment=providers_environment(anthropic_api),
+    )
+
+    assert exit_code == 2
+    assert anthropic_api.sent == []
+    assert "only used when you name it: anthropic_api." in capsys.readouterr().err
+
+
+def test_a_public_run_uses_an_api_key_provider_named_with_provider(tmp_path: Path) -> None:
+    public_set(tmp_path, case_dict("alpha", 1))
+    anthropic_api = ScriptedReviewer(id="anthropic_api", name="Anthropic API")
+
+    exit_code = main(
+        ["eval", "--provider", "anthropic_api"],
+        base_settings=settings_in(tmp_path),
+        eval_environment=providers_environment(anthropic_api),
+    )
+
+    assert exit_code == 0
+    assert len(anthropic_api.sent) == 1
+
+
 def test_private_run_may_use_such_a_provider_when_allowed(tmp_path: Path) -> None:
     private_set(tmp_path)
     gemini = ScriptedReviewer(right_answers(), id="gemini")
@@ -541,3 +613,59 @@ def test_unexpected_failures_outside_the_run_print_only_the_class(
     assert "Eval failed (RuntimeError)." in captured.err
     assert SENTINEL not in (captured.out + captured.err).lower()
     assert reports(tmp_path / "evals" / "private" / "results") == []
+
+
+# --- security S1: a named API-key provider says which saved key it will use --------------------
+
+
+def hosted_environment(provider: HostedApiProvider) -> Any:
+    def make(settings: Settings) -> EvalEnvironment:
+        return EvalEnvironment(
+            snapshot_source=FakePullRequests(),
+            providers=[provider],
+            archive_source=FakeArchiveSource(head_files(snapshot())),
+        )
+
+    return make
+
+
+def test_a_named_api_key_provider_shows_the_last_four_of_its_key_and_no_more(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    public_set(tmp_path, case_dict("alpha", 1))
+    provider = HostedApiProvider(
+        OPENAI_VENDOR,
+        FakeKeys({KeyProvider.OPENAI: HOSTED_KEY}),
+        OPENAI_VENDOR.default_model,
+        transport=httpx.MockTransport(lambda _: httpx.Response(401)),
+    )
+
+    main(
+        ["eval", "--provider", "openai_api"],
+        base_settings=settings_in(tmp_path),
+        eval_environment=hosted_environment(provider),
+    )
+
+    captured = capsys.readouterr()
+    assert (
+        f"OpenAI API: Uses {OPENAI_VENDOR.default_model} with your saved OpenAI API key ending "
+        f"\u2026{HOSTED_KEY[-4:]}. Reviews send the pull request's code to OpenAI."
+    ) in captured.err.splitlines()
+    for stream in (captured.err, captured.out):
+        assert HOSTED_KEY[:-4] not in stream
+        assert HOSTED_KEY[-5:] not in stream
+
+
+def test_a_provider_chosen_automatically_prints_no_key_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    public_set(tmp_path, case_dict("alpha", 1))
+    claude = ScriptedReviewer()
+
+    main(
+        ["eval"],
+        base_settings=settings_in(tmp_path),
+        eval_environment=providers_environment(claude),
+    )
+
+    assert "API key ending" not in capsys.readouterr().err

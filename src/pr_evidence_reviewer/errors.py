@@ -11,9 +11,13 @@ class ReviewerError(Exception):
     code = "internal_error"
     http_status = 500
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, fixed_copy: bool = False) -> None:
         super().__init__(message)
         self.message = message
+        # True only when the message was built entirely from fixed copy and validated settings:
+        # nothing from a vendor reply, an error body, a URL, a key, a path or PR text. Only such a
+        # message is shown as a background review's failure reason (review.jobs.failure_for).
+        self.fixed_copy = fixed_copy
 
 
 class InvalidPullRequestUrlError(ReviewerError):

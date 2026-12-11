@@ -9,7 +9,12 @@ import {
 } from "./api";
 import { ClaimsView } from "./components/ClaimsView";
 import { PrLinkForm } from "./components/PrLinkForm";
-import { defaultProvider, ProviderSelect, type ProvidersState } from "./components/ProviderSelect";
+import {
+  defaultProvider,
+  PICK_ONLY_HINT,
+  ProviderSelect,
+  type ProvidersState,
+} from "./components/ProviderSelect";
 import { ReportSummary } from "./components/ReportSummary";
 import { ReviewProgress, stepLabel } from "./components/ReviewProgress";
 import { SnapshotView } from "./components/SnapshotView";
@@ -80,6 +85,22 @@ function announcement(state: State): string {
   return "";
 }
 
+const CHOOSE_PROVIDER_FIRST = `Choose a model provider first. ${PICK_ONLY_HINT}`;
+
+/** Nothing is chosen, though a provider is ready: one that uses an API key, which is never picked
+ * for the person. Sending would only bring back the runner's refusal. */
+function needsChoice(providers: ProvidersState, providerId: string | null): boolean {
+  return (
+    providerId === null &&
+    providers.kind === "loaded" &&
+    providers.providers.some((provider) => provider.available)
+  );
+}
+
+function isModelFailure(job: ReviewJob): boolean {
+  return job.error?.code.startsWith("llm_") ?? false;
+}
+
 function providerName(providers: ProvidersState, providerId: string | null): string | null {
   if (providers.kind !== "loaded" || providerId === null) return null;
   return providers.providers.find((provider) => provider.id === providerId)?.name ?? null;
@@ -138,7 +159,12 @@ export function App({
   const wasActive = useRef(false);
   const outcomeRef = useRef<HTMLDivElement>(null);
   const summaryHeadingRef = useRef<HTMLHeadingElement>(null);
+  const providerRef = useRef<HTMLSelectElement>(null);
   const jobStatus = state.kind === "job" ? state.job.status : null;
+  const modelFailure =
+    state.kind === "job" && state.job.status === "failed" && isModelFailure(state.job)
+      ? state.job.id
+      : null;
 
   useEffect(() => {
     let current = true;
@@ -156,6 +182,26 @@ export function App({
       current = false;
     };
   }, [loadProviders]);
+
+  // A review that failed on the model provider may have changed its status (a rejected key, say).
+  // Recheck, and clear the choice if that provider is no longer ready; never switch to another.
+  useEffect(() => {
+    if (modelFailure === null) return;
+    let current = true;
+    loadProviders().then(
+      (found) => {
+        if (!current) return;
+        setProviders({ kind: "loaded", providers: found });
+        setProviderId((chosen) =>
+          found.some((provider) => provider.id === chosen && provider.available) ? chosen : null,
+        );
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [modelFailure, loadProviders]);
 
   useEffect(
     () => () => {
@@ -210,6 +256,11 @@ export function App({
     halt();
     session.current += 1;
     const run = session.current;
+    if (needsChoice(providers, providerId)) {
+      setState({ kind: "error", message: CHOOSE_PROVIDER_FIRST });
+      providerRef.current?.focus();
+      return;
+    }
     // One review uses one provider: the choice when it started.
     const chosenProvider = providerId;
     setState({ kind: "starting" });
@@ -266,7 +317,12 @@ export function App({
         state={providers}
         selected={providerId}
         disabled={busy}
-        onChange={setProviderId}
+        selectRef={providerRef}
+        onChange={(chosen) => {
+          setProviderId(chosen);
+          // An alert about starting (such as "Choose a model provider first") no longer applies.
+          setState((current) => (current.kind === "error" ? { kind: "idle" } : current));
+        }}
       />
       <p className="visually-hidden" role="status" aria-live="polite">
         {announcement(state)}

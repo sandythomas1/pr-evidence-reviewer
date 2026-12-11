@@ -16,7 +16,7 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,7 +51,10 @@ from pr_evidence_reviewer.evaluation.runner import (
     EvalRunner,
     skipped_outcome,
 )
+from pr_evidence_reviewer.llm.base import LLMProvider
 from pr_evidence_reviewer.llm.gemini import PROVIDER_ID as GEMINI_ID
+from pr_evidence_reviewer.llm.gemini_api import VENDOR as GEMINI_API_VENDOR
+from pr_evidence_reviewer.llm.selection import EXPLICIT_ONLY_IDS
 from pr_evidence_reviewer.observability.logging import quiet_http_loggers
 
 logger = logging.getLogger(__name__)
@@ -75,14 +78,16 @@ PROVIDER_CHOICE_ERRORS = (
     DeepReviewUnsupportedError,
 )
 
-# Provider CLIs that keep their own session history outside our folders, with no way to turn
-# it off: the Gemini CLI keeps every session under ~/.gemini. A private run doesn't use them
-# unless the person accepts that with --allow-provider-history.
-PROVIDERS_WITH_HISTORY = frozenset({GEMINI_ID})
+# Providers that may keep or reuse what they're sent outside our folders, with no way to turn it
+# off here: the Gemini CLI keeps every session under ~/.gemini, and on Google's free tier the
+# Gemini API may use prompts to improve Google's products (threat T8). A private run doesn't use
+# them unless the person accepts that with --allow-provider-history.
+PROVIDERS_WITH_HISTORY = frozenset({GEMINI_ID, GEMINI_API_VENDOR.provider_id})
 HISTORY_REFUSAL = (
-    "Can't run the evaluation: Gemini keeps a history of every session in your home folder, "
-    "outside evals/private/, so it isn't used for private cases. Choose another provider with "
-    "--provider, or add --allow-provider-history to accept that the history is kept."
+    "Can't run the evaluation: the Gemini CLI keeps a history of every session in your home "
+    "folder, and on Google's free tier the Gemini API may use what you send to improve Google's "
+    "products, so neither is used for private cases. Choose another provider with --provider, or "
+    "add --allow-provider-history to accept that."
 )
 
 EnvironmentFactory = Callable[[Settings], EvalEnvironment]
@@ -161,7 +166,7 @@ def _run(
     modes = MODES[options.mode]
     try:
         with private_temp(policy.temp_dir):
-            run = _execute(options, case_set, policy, make_environment, modes, clock)
+            run = _execute(options, case_set, policy, make_environment, modes, clock, err)
     except PROVIDER_CHOICE_ERRORS as error:
         print(f"Can't run the evaluation: {error.message}", file=err)
         return EXIT_BAD_INPUT
@@ -211,8 +216,10 @@ def _execute(
     make_environment: EnvironmentFactory,
     modes: tuple[ReviewMode, ...],
     clock: Callable[[], float],
+    err: TextIO,
 ) -> EvalRun:
     environment = make_environment(policy.settings)
+    _show_saved_key(environment.providers, options.provider, err)
     if policy.visibility == "private" and not options.allow_provider_history:
         # Not offered for the automatic choice either; a named one was refused earlier.
         kept = [p for p in environment.providers if p.id not in PROVIDERS_WITH_HISTORY]
@@ -229,6 +236,17 @@ def _execute(
     )
     runner = EvalRunner(environment, policy.settings, log_ids=policy.log_ids, clock=clock)
     return asyncio.run(runner.run(case_set.cases, modes, options.provider))
+
+
+def _show_saved_key(providers: Sequence[LLMProvider], provider_id: str | None, err: TextIO) -> None:
+    """For a named API-key provider, print its ready status: the model and the last four characters
+    of the key it will use, so a key swapped in by another account is noticed (threat T4)."""
+    if provider_id not in EXPLICIT_ONLY_IDS:
+        return
+    chosen = next((provider for provider in providers if provider.id == provider_id), None)
+    status = chosen.status() if chosen is not None else None
+    if chosen is not None and status is not None and status.available:
+        print(f"{chosen.name}: {status.detail}", file=err)
 
 
 def _held_back(case_set: CaseSet, modes: tuple[ReviewMode, ...]) -> list[CaseOutcome]:

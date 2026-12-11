@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, type Ref } from "react";
 import type { ProviderStatus } from "../types";
 
 export type ProvidersState =
@@ -9,16 +9,34 @@ interface Props {
   selected: string | null;
   disabled: boolean;
   onChange: (providerId: string) => void;
+  /** Lets the page move focus to the picker when a review needs a choice first. */
+  selectRef?: Ref<HTMLSelectElement>;
 }
 
-/** The first ready provider, which is what the runner uses when nothing is chosen. */
+export const PICK_ONLY_HINT = "Providers that use your API key are only used when you choose them.";
+
+/**
+ * Providers that use the person's own API key. Like the runner, the page never picks one for them:
+ * it's used only when chosen. Mirrors pr_evidence_reviewer.llm.selection.EXPLICIT_ONLY_IDS.
+ */
+export const PICK_ONLY_PROVIDER_IDS: ReadonlySet<string> = new Set([
+  "anthropic_api",
+  "openai_api",
+  "gemini_api",
+]);
+
+/** The first ready provider that may be picked automatically, as the runner does. */
 export function defaultProvider(providers: ProviderStatus[]): string | null {
-  return providers.find((provider) => provider.available)?.id ?? null;
+  return (
+    providers.find((provider) => provider.available && !PICK_ONLY_PROVIDER_IDS.has(provider.id))
+      ?.id ?? null
+  );
 }
 
-export function ProviderSelect({ state, selected, disabled, onChange }: Props) {
+export function ProviderSelect({ state, selected, disabled, onChange, selectRef }: Props) {
   const selectId = useId();
   const detailId = useId();
+  const pickHintId = useId();
   const reasonsId = useId();
 
   if (state.kind === "loading") {
@@ -35,7 +53,13 @@ export function ProviderSelect({ state, selected, disabled, onChange }: Props) {
   const { providers } = state;
   const chosen = providers.find((provider) => provider.id === selected);
   const notReady = providers.filter((provider) => !provider.available);
-  const describedBy = [chosen ? detailId : null, notReady.length > 0 ? reasonsId : null]
+  const anyReady = providers.length > notReady.length;
+  const needsChoice = !chosen && anyReady;
+  const describedBy = [
+    chosen ? detailId : null,
+    needsChoice ? pickHintId : null,
+    notReady.length > 0 ? reasonsId : null,
+  ]
     .filter(Boolean)
     .join(" ");
 
@@ -44,6 +68,7 @@ export function ProviderSelect({ state, selected, disabled, onChange }: Props) {
       <label htmlFor={selectId}>Model provider</label>
       <select
         id={selectId}
+        ref={selectRef}
         value={selected ?? ""}
         disabled={disabled}
         aria-describedby={describedBy || undefined}
@@ -53,7 +78,7 @@ export function ProviderSelect({ state, selected, disabled, onChange }: Props) {
       >
         {!chosen && (
           <option value="" disabled>
-            No model provider is ready
+            {anyReady ? "Choose a model provider" : "No model provider is ready"}
           </option>
         )}
         {providers.map((provider) => (
@@ -65,6 +90,11 @@ export function ProviderSelect({ state, selected, disabled, onChange }: Props) {
       {chosen && (
         <p id={detailId} className="hint">
           {chosen.detail}
+        </p>
+      )}
+      {needsChoice && (
+        <p id={pickHintId} className="hint">
+          {PICK_ONLY_HINT}
         </p>
       )}
       {notReady.length > 0 && (

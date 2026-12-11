@@ -2,6 +2,7 @@
 
 import argparse
 import dataclasses
+import functools
 import sys
 from collections.abc import Callable, Sequence
 
@@ -10,14 +11,27 @@ import uvicorn
 from pr_evidence_reviewer import __version__
 from pr_evidence_reviewer.api.app import create_app
 from pr_evidence_reviewer.checkout.cache import CheckoutCache, ClearResult
-from pr_evidence_reviewer.config import DEFAULT_HOST, DEFAULT_OLLAMA_URL, DEFAULT_PORT, Settings
+from pr_evidence_reviewer.config import (
+    DEFAULT_ANTHROPIC_MODEL,
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_HOST,
+    DEFAULT_OLLAMA_URL,
+    DEFAULT_OPENAI_MODEL,
+    DEFAULT_PORT,
+    Settings,
+)
 from pr_evidence_reviewer.errors import CheckoutUnavailableError
 from pr_evidence_reviewer.evaluation.command import EvalOptions, run_eval_command
 from pr_evidence_reviewer.evaluation.runner import EvalEnvironment
 from pr_evidence_reviewer.github.archive import GitHubArchiveSource
 from pr_evidence_reviewer.github.client import GitHubClient
 from pr_evidence_reviewer.github.token import GhCliTokenProvider
+from pr_evidence_reviewer.keys.store import ApiKeySource, KeyStore
+from pr_evidence_reviewer.llm.anthropic_api import VENDOR as ANTHROPIC_VENDOR
+from pr_evidence_reviewer.llm.gemini_api import VENDOR as GEMINI_API_VENDOR
+from pr_evidence_reviewer.llm.hosted import HostedSettingsError, validate_model
 from pr_evidence_reviewer.llm.ollama import OllamaSettingsError, ollama_endpoint
+from pr_evidence_reviewer.llm.openai_api import VENDOR as OPENAI_VENDOR
 from pr_evidence_reviewer.llm.selection import default_providers
 from pr_evidence_reviewer.observability.logging import configure_logging
 
@@ -33,6 +47,14 @@ UNENCRYPTED = " unencrypted"
 
 Server = Callable[[Settings], None]
 EvalEnvironmentFactory = Callable[[Settings], EvalEnvironment]
+
+PROVIDER_IDS = "claude_code, codex, gemini, anthropic_api, openai_api, gemini_api or ollama"
+# (settings field, vendor) for each API-key provider's model flag.
+HOSTED_MODELS = (
+    ("anthropic_model", ANTHROPIC_VENDOR),
+    ("openai_model", OPENAI_VENDOR),
+    ("gemini_model", GEMINI_API_VENDOR),
+)
 
 EVAL_DESCRIPTION = (
     "Run the reviewer over labeled pull requests and write a metrics report (Markdown and JSON). "
@@ -82,6 +104,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow an Ollama URL on another machine. Reviews send the pull request's code there.",
     )
+    _add_model_flags(serve)
 
     cache = commands.add_parser("cache", help="Manage the reviewer's saved copies of repositories.")
     cache_commands = cache.add_subparsers(dest="cache_command", required=True)
@@ -124,8 +147,9 @@ def _add_eval_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
         "--provider",
         default=None,
         metavar="ID",
-        help="The model provider: claude_code, codex, gemini or ollama. Default: the first one "
-        "that's ready (with --mode both, the first that offers deep review).",
+        help=f"The model provider: {PROVIDER_IDS}. Default: the first one that's ready (with "
+        "--mode both, the first that offers deep review). The API-key providers "
+        "(anthropic_api, openai_api, gemini_api) are only used when named here.",
     )
     evaluate.add_argument(
         "--include-unreviewed",
@@ -136,9 +160,11 @@ def _add_eval_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     evaluate.add_argument(
         "--allow-provider-history",
         action="store_true",
-        help="Let a private run use a provider that keeps its own session history outside "
-        "evals/private/ (the Gemini CLI keeps every session in your home folder). Without it, "
-        "private runs refuse --provider gemini and skip Gemini when choosing automatically.",
+        help="Let a private run use a provider that may keep what it's sent outside "
+        "evals/private/: the Gemini CLI keeps every session in your home folder, and on Google's "
+        "free tier the Gemini API may use it to improve Google's products. Without it, private "
+        "runs refuse --provider gemini or gemini_api and skip the Gemini CLI when choosing "
+        "automatically.",
     )
     evaluate.add_argument(
         "--limit",
@@ -146,6 +172,32 @@ def _add_eval_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
         default=None,
         metavar="N",
         help="Run at most N cases, in case id order.",
+    )
+    _add_model_flags(evaluate)
+
+
+def _add_model_flags(parser: argparse.ArgumentParser) -> None:
+    """The model each API-key provider uses, fixed for the whole run."""
+    parser.add_argument(
+        "--anthropic-model",
+        default=None,
+        metavar="MODEL",
+        help="The model the Anthropic API provider (anthropic_api) reviews with "
+        f"(default {DEFAULT_ANTHROPIC_MODEL}).",
+    )
+    parser.add_argument(
+        "--openai-model",
+        default=None,
+        metavar="MODEL",
+        help="The model the OpenAI API provider (openai_api) reviews with "
+        f"(default {DEFAULT_OPENAI_MODEL}).",
+    )
+    parser.add_argument(
+        "--gemini-model",
+        default=None,
+        metavar="MODEL",
+        help="The model the Gemini API provider (gemini_api) reviews with "
+        f"(default {DEFAULT_GEMINI_MODEL}). The Gemini CLI (gemini) uses its own setting.",
     )
 
 
@@ -179,6 +231,14 @@ def main(
     if args.command == "cache":
         return _clear_cache(base, include_packets=args.packets)
     if args.command == "eval":
+        configured = _with_models(base, args)
+        problem = _model_problem(configured)
+        if problem is not None:
+            print(f"Can't run the evaluation: {problem}", file=sys.stderr)
+            return 2
+        # A private run moves the data folder into evals/private/work, so keys are always read
+        # from the person's own data folder.
+        keys = KeyStore(base.data_dir)
         return run_eval_command(
             EvalOptions(
                 cases=args.cases,
@@ -189,11 +249,11 @@ def main(
                 limit=args.limit,
                 allow_provider_history=args.allow_provider_history,
             ),
-            base,
-            eval_environment or _default_eval_environment,
+            configured,
+            eval_environment or functools.partial(_default_eval_environment, keys=keys),
         )
     settings = dataclasses.replace(
-        base,
+        _with_models(base, args),
         host=args.host,
         port=args.port,
         ollama_url=args.ollama_url,
@@ -203,11 +263,29 @@ def main(
     return _serve(settings, server)
 
 
-def _default_eval_environment(settings: Settings) -> EvalEnvironment:
+def _with_models(base: Settings, args: argparse.Namespace) -> Settings:
+    """`base` with each model flag that was given."""
+    given = {field: getattr(args, field) for field, _ in HOSTED_MODELS}
+    return dataclasses.replace(
+        base, **{field: value for field, value in given.items() if value is not None}
+    )
+
+
+def _model_problem(settings: Settings) -> str | None:
+    """The fixed message for the first invalid model name, or None. Never quotes the value."""
+    for field, vendor in HOSTED_MODELS:
+        try:
+            validate_model(vendor, getattr(settings, field))
+        except HostedSettingsError as error:
+            return str(error)
+    return None
+
+
+def _default_eval_environment(settings: Settings, *, keys: ApiKeySource) -> EvalEnvironment:
     """GitHub through the gh sign-in, read when needed, and the same providers as the app."""
     return EvalEnvironment(
         snapshot_source=GitHubClient(GhCliTokenProvider()),
-        providers=default_providers(settings),
+        providers=default_providers(settings, keys),
         archive_source=GitHubArchiveSource(GhCliTokenProvider()),
     )
 
@@ -267,6 +345,10 @@ def _serve(settings: Settings, server: Server) -> int:
         )
     except OllamaSettingsError as error:
         print(f"Can't start: {error}", file=sys.stderr)
+        return 2
+    problem = _model_problem(settings)
+    if problem is not None:
+        print(f"Can't start: {problem}", file=sys.stderr)
         return 2
     if ollama.remote:
         how = "" if ollama.encrypted else UNENCRYPTED

@@ -128,6 +128,55 @@ reviewer's own page. If the key file is unsafe or damaged, the reviewer won't us
 
 See [ADR 0005](docs/decisions/0005-api-keys-in-an-owner-only-file.md) for why keys live in a file.
 
+## Use an API key (Anthropic, OpenAI or Gemini)
+
+With a key saved (see [API keys](#api-keys)), its provider shows as ready in the provider list, with the
+last four characters of the key. Each one reviews with a model fixed when the reviewer starts:
+
+| Provider | Id | Flag (`prev serve` and `prev eval`) | Default |
+|---|---|---|---|
+| Anthropic API | `anthropic_api` | `--anthropic-model` | `claude-sonnet-5-5` |
+| OpenAI API | `openai_api` | `--openai-model` | `gpt-5.6` |
+| Gemini API | `gemini_api` | `--gemini-model` | `gemini-3.8-flash` |
+
+```sh
+uv run prev serve --anthropic-model claude-sonnet-5-5
+```
+
+**Only used when you choose it.** The reviewer never picks a provider that uses your API key by itself:
+choose it in the provider list, or name it (`"provider": "anthropic_api"` in the API, `--provider
+anthropic_api` for `prev eval`). Without a choice, the first ready signed-in CLI or Ollama is used. This
+stops a key saved by someone else on this computer from quietly receiving your code. Before it starts,
+`prev eval` prints the last four characters of the key a named provider will use.
+
+**Where the code goes.** Every review sends the pull request's description and code to that vendor,
+directly over https, and nowhere else: `api.anthropic.com`, `api.openai.com` or
+`generativelanguage.googleapis.com`. OpenAI is asked not to keep a copy (`store: false`). On Google's free
+tier, Google may use it to improve its products, so the Gemini API's status says so, and
+`prev eval` on private cases refuses it unless you add `--allow-provider-history`.
+
+**What the messages mean.**
+
+- **"didn't accept the saved API key":** the vendor rejected the key. The provider stays not ready until
+  you save a different key or restart the reviewer.
+- **"out of credit or quota":** add credit or wait for the quota to refill. It isn't retried.
+- **"limiting how often this key can send requests":** the reviewer already tried up to three times,
+  waiting as the vendor asked (up to a minute). Wait a minute, then try again.
+- **"can't use …":** the key doesn't have access to that model. Check its permissions, or start the
+  reviewer with another model.
+- **"doesn't offer a model called …" or "turned down the request":** start the reviewer with the flag the
+  message names.
+
+**Cost.** A review makes at most two model calls (claims, then verdicts). Each is tried at most three
+times, and each reply is capped at 32,768 output tokens.
+
+**Proxies.** The reviewer ignores proxy and certificate settings from the environment, so a network that
+intercepts TLS (some company proxies do) makes these providers fail to connect rather than send code
+through the proxy. Use a signed-in CLI or Ollama there.
+
+See [ADR 0007](docs/decisions/0007-hosted-providers-over-plain-httpx.md) for why these providers call each
+vendor's API directly instead of through its SDK.
+
 ## What a review looks at
 
 A standard review gives the model one evidence packet for the PR's head commit:

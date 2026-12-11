@@ -9,6 +9,10 @@ Deep review has its own rule (`resolve_deep_provider`): only a provider whose id
 `DEEP_PROVIDER_IDS` *and* that implements `AgentExplorer` may explore a repository. The protocol
 check alone only proves the attributes exist (threat T5). Any other provider is refused before its
 status is checked and before GitHub is called, never quietly run as a standard review.
+
+The API-key providers (`EXPLICIT_ONLY_IDS`) are pick-only (Sandy, 2026-12-10, threat T4): no automatic
+choice ever uses them, only a request that names one. Another account on this computer could save its
+own key, and an automatic choice would then send the pull request's code to that account.
 """
 
 import asyncio
@@ -20,13 +24,18 @@ from pr_evidence_reviewer.errors import (
     ProviderUnavailableError,
     UnknownProviderError,
 )
+from pr_evidence_reviewer.keys.store import ApiKeySource
+from pr_evidence_reviewer.llm.anthropic_api import VENDOR as ANTHROPIC_VENDOR
 from pr_evidence_reviewer.llm.base import AgentExplorer, LLMProvider
 from pr_evidence_reviewer.llm.claude_code import PROVIDER_ID as CLAUDE_CODE_ID
 from pr_evidence_reviewer.llm.claude_code import ClaudeCodeProvider
 from pr_evidence_reviewer.llm.codex import PROVIDER_ID as CODEX_ID
 from pr_evidence_reviewer.llm.codex import CodexProvider
 from pr_evidence_reviewer.llm.gemini import GeminiCliProvider
+from pr_evidence_reviewer.llm.gemini_api import VENDOR as GEMINI_API_VENDOR
+from pr_evidence_reviewer.llm.hosted import HostedApiProvider
 from pr_evidence_reviewer.llm.ollama import OllamaProvider
+from pr_evidence_reviewer.llm.openai_api import VENDOR as OPENAI_VENDOR
 
 # The providers whose read-only exploration has been reviewed. Codex is left out on purpose: it
 # can only read files through its shell (ADR 0006).
@@ -37,15 +46,29 @@ CODEX_DEEP_REFUSAL = (
     f"run the pull request's code. {_DEEP_HINT}"
 )
 NO_DEEP_PROVIDER = "No model provider here offers deep review. Run a standard review instead."
+# Used only when a request names them (threat T4).
+EXPLICIT_ONLY_IDS = frozenset(
+    vendor.provider_id for vendor in (ANTHROPIC_VENDOR, OPENAI_VENDOR, GEMINI_API_VENDOR)
+)
+NONE_READY = "No model provider is ready."
+NONE_READY_AUTOMATICALLY = "No model provider can be chosen for you."
+PICK_BY_NAME = (
+    "{names} {verb} ready, but a provider that uses your API key is only used when you name it: "
+    "{ids}."
+)
 
 
-def default_providers(settings: Settings) -> list[LLMProvider]:
-    """The signed-in CLI providers first, then the local model, which is opt-in (needs a model).
-    The app and `prev eval` both build their providers here."""
+def default_providers(settings: Settings, keys: ApiKeySource) -> list[LLMProvider]:
+    """The signed-in CLI providers first, then the API-key providers (pick-only, reading `keys`),
+    then the local model, which is opt-in (needs a model). The app and `prev eval` both build
+    their providers here."""
     return [
         ClaudeCodeProvider(),
         CodexProvider(),
         GeminiCliProvider(),
+        HostedApiProvider(ANTHROPIC_VENDOR, keys, settings.anthropic_model),
+        HostedApiProvider(OPENAI_VENDOR, keys, settings.openai_model),
+        HostedApiProvider(GEMINI_API_VENDOR, keys, settings.gemini_model),
         OllamaProvider(
             base_url=settings.ollama_url,
             model=settings.ollama_model,
@@ -134,9 +157,29 @@ def _require_ready(provider: LLMProvider) -> None:
 
 
 def _first_ready(providers: Sequence[LLMProvider]) -> LLMProvider:
+    """The first ready provider that may be chosen automatically. Pick-only providers are skipped;
+    if one of them is ready, the error says only that (the other providers' reasons are already in
+    the provider list) and names its id."""
     statuses = [(provider, provider.status()) for provider in providers]
     for provider, status in statuses:
-        if status.available:
+        if status.available and provider.id not in EXPLICIT_ONLY_IDS:
             return provider
-    details = " ".join(status.detail for _, status in statuses)
-    raise ProviderUnavailableError(f"No model provider is ready. {details}".strip())
+    details = [status.detail for p, status in statuses if p.id not in EXPLICIT_ONLY_IDS]
+    pick_only = [p for p, status in statuses if p.id in EXPLICIT_ONLY_IDS and status.available]
+    if not pick_only:
+        raise ProviderUnavailableError(" ".join([NONE_READY, *details]))
+    raise ProviderUnavailableError(f"{NONE_READY_AUTOMATICALLY} {_pick_by_name(pick_only)}")
+
+
+def _pick_by_name(providers: Sequence[LLMProvider]) -> str:
+    return PICK_BY_NAME.format(
+        names=_listed([provider.name for provider in providers], "and"),
+        verb="is" if len(providers) == 1 else "are",
+        ids=_listed([provider.id for provider in providers], "or"),
+    )
+
+
+def _listed(items: Sequence[str], conjunction: str) -> str:
+    if len(items) == 1:
+        return items[0]
+    return f"{', '.join(items[:-1])} {conjunction} {items[-1]}"

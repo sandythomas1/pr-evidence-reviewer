@@ -114,7 +114,7 @@ export function fetchProviders(fetchImpl: typeof fetch = fetch): Promise<Provide
 
 /**
  * Slower than fetchSnapshot: the runner asks the model to pull the claims out of the PR text.
- * Without a provider id the runner uses the first ready one.
+ * Without a provider id the runner uses the first ready one, never one that uses an API key.
  */
 export function fetchClaims(
   prUrl: string,
@@ -165,7 +165,7 @@ function runningJobId(body: unknown): string | null {
 /**
  * Start a standard review of the pull request in the background. If one is already running for
  * it, the runner answers 409 with that review's id, and this returns that review instead.
- * Without a provider id the runner uses the first ready one.
+ * Without a provider id the runner uses the first ready one, never one that uses an API key.
  */
 export async function startReview(
   prUrl: string,
