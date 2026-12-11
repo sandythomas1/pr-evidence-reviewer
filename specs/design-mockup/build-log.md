@@ -9,3 +9,6 @@
 - docs/design/README.md written (index, delta list, tokens, contrast table, focus order, sample-data note).
 - Dispatch ux-language-advocate (review) — reduces: jargon/terminology and a11y risk in Feedback and Settings copy before #28/#31 build from it.
 - ux-language-advocate: CHANGES_NEEDED (1 BLOCKING jargon "evaluation labels"; 12 SHOULD; 10 NIT). Lead applied all but #12 (Remove confirm, deferred to #31 with copy in the README) and #13 (arrow order, accepted: the Design type paints arrows before cards). Canvas republished; review.md written. No re-review: all fixes are text swaps of the exact replacements the reviewer gave.
+- Shipped: PR https://github.com/sandythomas1/pr-evidence-reviewer/pull/66 into dev (commit a9087d9). No demo GIF: docs-only, private canvas (stated in PR). Board: #50 → Agent Review; #65 added to Backlog.
+- Lessons appended: "A design before build issue outlives its premise once the build ships"; "Compute token-pair contrast; screenshot review missed two shipped AA failures".
+- Closed. Roster: Lead + ux-language-advocate (1 dispatch). Milestone 2: epic #2 closed; #50 closes when PR #66 merges.
